@@ -1,0 +1,17 @@
+{
+  "projectId": "68881297",
+  "functions": {
+    "access-links": {
+      "hasChanged": false,
+      "hash": "8c2a9b76381b1815ab17838aca1ade8e3046f47c4f1f78039f74b7b0db25f11b"
+    },
+    "whop-payment": {
+      "hasChanged": false,
+      "hash": "a7b47d3c954ad5fde8cf70b296aa6b3b07cec90121c8195086d1f73972dec747"
+    },
+    "whop-webhook": {
+      "hasChanged": false,
+      "hash": "07991e1d1b4ff6294fd6e927d27b7ab455dbbd2d54e0df1a7cc758b9ecdeb7f5"
+    }
+  }
+}

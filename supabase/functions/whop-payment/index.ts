@@ -422,7 +422,7 @@ async function createCheckout(req: Request, body: JsonRecord): Promise<Response>
   }
 
   const apiKey = Deno.env.get("WHOP_API_KEY");
-  const companyId = Deno.env.get("WHOP_COMPANY_ID");
+  const companyId = Deno.env.get("WHOP_COMPANY_ID") || "biz_dCxiEcJk0Qi4jU";
   if (!apiKey) return json({ error: "Whop is not configured (WHOP_API_KEY missing)." }, 500);
   if (!companyId) return json({ error: "Whop is not configured (WHOP_COMPANY_ID missing)." }, 500);
 
@@ -455,32 +455,50 @@ async function createCheckout(req: Request, body: JsonRecord): Promise<Response>
     existingProductId = typeof contentRow?.whop_product_id === "string" ? contentRow.whop_product_id : null;
   }
 
-  const planType = "one_time";
+  const metadata: JsonRecord = {
+    order_id: orderId,
+    checkout_type: checkoutType,
+    type: checkoutType,
+    buyer_id: user ? user.id : null,
+    buyer_email: guestEmail,
+    content_id: contentId,
+    creator_id: creatorId,
+    price: amount,
+    short_code: contentShortCode ?? "",
+    custom_post_id: contentId,
+    custom_creator_id: creatorId,
+    guest_device_id: guestDeviceId,
+    ...(typeof body.claim_hash === "string" && body.claim_hash ? { claim_hash: body.claim_hash } : {}),
+  };
+
   const whopPayload: JsonRecord = {
-    metadata: {
-      order_id: orderId,
-      checkout_type: checkoutType,
-      creator_id: creatorId,
-      content_id: contentId,
-      short_code: contentShortCode ?? "",
-      custom_post_id: contentId,
-      custom_creator_id: creatorId,
-      buyer_id: user ? user.id : null,
-      guest_device_id: guestDeviceId,
-      guest_email: guestEmail,
-    },
-    plan: {
-      company_id: companyId,
-      plan_type: planType,
-      initial_price: amount,
+    account_id: companyId,
+    mode: "payment",
+    metadata,
+    variant: {
+      account_id: companyId,
+      billing_type: "one_time",
       currency: "usd",
+      initial_price: amount,
       title: description,
-      billing_period: undefined,
-      adaptive_pricing_enabled: false,
+      visibility: "hidden",
+      force_create_new_plan: false,
+      metadata: {
+        content_id: contentId,
+        creator_id: creatorId,
+        checkout_type: checkoutType,
+      },
     },
     redirect_url: successUrl,
-    cancel_url: cancelUrl,
   };
+
+  // Preferred flow: reuse the product's existing variant when one is on record
+  // so price stays managed on Whop. Falls back to the inline variant above.
+  const existingVariantId = existingPlanId ?? existingProductId;
+  if (checkoutType === "content" && existingVariantId) {
+    delete whopPayload.variant;
+    whopPayload.variant_id = existingVariantId;
+  }
 
   let checkoutResponse: Response | null = null;
   let checkoutText = "";
@@ -525,13 +543,22 @@ async function createCheckout(req: Request, body: JsonRecord): Promise<Response>
   }
 
   if (!checkoutResponse || !checkoutResponse.ok) {
+    const errorObj = (checkoutResult.error ?? null) as JsonRecord | string | null;
     const apiMessage = !checkoutResponse
       ? "Whop API was unreachable."
-      : typeof checkoutResult.message === "string"
-        ? checkoutResult.message
-        : typeof checkoutResult.error === "string"
-          ? checkoutResult.error
-          : `Whop returned ${checkoutResponse.status}: ${checkoutText.slice(0, 500)}`;
+      : typeof errorObj === "string"
+        ? errorObj
+        : errorObj && typeof errorObj === "object" && typeof errorObj.message === "string"
+          ? errorObj.message as string
+          : typeof checkoutResult.message === "string"
+            ? checkoutResult.message
+            : `Whop returned ${checkoutResponse.status}: ${checkoutText.slice(0, 500)}`;
+
+    console.error("[whop] checkout_configurations failed", {
+      status: checkoutResponse?.status,
+      request_payload_keys: Object.keys(whopPayload),
+      response: checkoutText.slice(0, 500),
+    });
 
     const fallbackId = existingPlanId ?? existingProductId;
     if (fallbackId) {
