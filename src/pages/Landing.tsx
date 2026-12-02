@@ -830,8 +830,16 @@ export function Landing({ onNavigate }: LandingProps) {
           </div>
         </div>
 
-        <div className="max-w-6xl mx-auto pt-8 border-t border-zinc-900/80 flex flex-col sm:flex-row items-center justify-between text-zinc-600 text-[11px]">
-          <p>© 2026 Velour Media. All rights reserved.</p>
+        <div className="max-w-6xl mx-auto pt-6 border-t border-zinc-900/80 text-zinc-600 text-[11px]">
+          <div className="space-y-1">
+            <p className="font-semibold text-zinc-500">VELOUR MEDIA LLC</p>
+            <p>30 N Gould St Ste N, Sheridan, WY 82801, USA</p>
+            <p>Support: <a href="mailto:support@velourmedia.site" className="hover:text-zinc-400">support@velourmedia.site</a></p>
+          </div>
+        </div>
+
+        <div className="max-w-6xl mx-auto pt-6 mt-6 border-t border-zinc-900/80 flex flex-col sm:flex-row items-center justify-between text-zinc-600 text-[11px]">
+          <p>© 2026 VELOUR MEDIA LLC. All rights reserved.</p>
           <p className="mt-2 sm:mt-0 font-mono">Merchant Release 4.0</p>
         </div>
       </footer>

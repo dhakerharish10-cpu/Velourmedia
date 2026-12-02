@@ -96,6 +96,30 @@ export function TermsPage({ onNavigate }: TermsPageProps) {
                 .
               </p>
             </section>
+
+            <section>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white mb-2">9. Business Entity & Operator</h2>
+              <p>
+                This website (velourmedia.site) and its digital services are owned and operated by VELOUR MEDIA LLC, a Wyoming Limited Liability
+                Company with its registered office at 30 N Gould St Ste N, Sheridan, WY 82801, USA.
+              </p>
+            </section>
+
+            <section>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white mb-2">10. Governing Law & Jurisdiction</h2>
+              <p>
+                These Terms of Service and any disputes arising out of or related to the use of this website or purchase of digital products/services
+                shall be governed by and construed in accordance with the laws of the State of Wyoming, United States, without regard to its conflict
+                of law principles.
+              </p>
+            </section>
+
+            <section>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white mb-2">11. Payment Processing</h2>
+              <p>
+                All payments are securely processed in USD ($) via authorized payment processors (including Whop).
+              </p>
+            </section>
           </div>
         </div>
       </div>

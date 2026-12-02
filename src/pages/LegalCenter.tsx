@@ -166,6 +166,12 @@ const DOCS_DATA: Record<DocumentKey, PolicyDocData> = {
         body: [
           'We review refund requests within 2 business days and reply to the email you provide. Approved refunds are returned to the original payment method and typically arrive within 5-10 business days after approval.'
         ]
+      },
+      {
+        heading: 'Company & Contact Information',
+        body: [
+          'Legal Entity: VELOUR MEDIA LLC. Registered Address: 30 N Gould St Ste N, Sheridan, WY 82801, USA. Support Email: support@velourmedia.site.'
+        ]
       }
     ]
   },
@@ -308,7 +314,8 @@ export function LegalCenter({ onNavigate }: LegalCenterProps) {
 
               <section className="rounded-2xl bg-zinc-900/60 border border-zinc-800 p-6 mt-8 space-y-1">
                 <h3 className="text-xs font-mono uppercase tracking-wider text-zinc-400 mb-2">PLATFORM OPERATOR</h3>
-                <p className="font-bold text-white">Velour Media</p>
+                <p className="font-bold text-white">VELOUR MEDIA LLC</p>
+                <p className="text-xs text-zinc-400">Registered address: 30 N Gould St Ste N, Sheridan, WY 82801, USA</p>
                 <p className="text-xs text-zinc-400">Website: https://velourmedia.site</p>
                 <p className="text-xs text-zinc-400">Support: support@velourmedia.site</p>
               </section>
@@ -447,10 +454,11 @@ export function LegalCenter({ onNavigate }: LegalCenterProps) {
 
         <div className="mt-20 pt-8 border-t border-zinc-900 text-xs text-zinc-500 flex flex-col sm:flex-row items-center justify-between gap-4">
           <div>
-            <p className="font-semibold text-zinc-400">Velour Media Platform</p>
+            <p className="font-semibold text-zinc-400">VELOUR MEDIA LLC</p>
+            <p className="mt-0.5">30 N Gould St Ste N, Sheridan, WY 82801, USA</p>
             <p className="mt-0.5">Contact: support@velourmedia.site</p>
           </div>
-          <p>© 2026 Velour Media. Document version 3.3</p>
+          <p>© 2026 VELOUR MEDIA LLC. All rights reserved. · Document version 3.3</p>
         </div>
       </div>
     </div>

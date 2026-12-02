@@ -99,6 +99,15 @@ export function PrivacyPolicyPage({ onNavigate }: PrivacyPolicyPageProps) {
                 .
               </p>
             </section>
+
+            <section>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white mb-2">Company & Contact Information</h2>
+              <p>
+                Legal Entity: VELOUR MEDIA LLC<br />
+                Registered Address: 30 N Gould St Ste N, Sheridan, WY 82801, USA<br />
+                Support Email: <a href="mailto:support@velourmedia.site" className="text-emerald-600 dark:text-emerald-400 hover:text-emerald-300 transition-colors">support@velourmedia.site</a>
+              </p>
+            </section>
           </div>
         </div>
       </div>
