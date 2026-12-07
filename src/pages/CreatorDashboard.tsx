@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useStore } from '../lib/store';
 import { supabase } from '../lib/supabase';
 import { postShareLink } from '../lib/postLinks';
@@ -133,7 +133,6 @@ export function CreatorProfileView({ onNavigate: _onNavigate }: { onNavigate: (p
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [liveCreatorEarned, setLiveCreatorEarned] = useState(0);
   const [postStats, setPostStats] = useState<Record<string, { sales: number; earned: number }>>({});
-  const menuRef = useRef<HTMLDivElement>(null);
 
   const creatorId = profile?.id || user?.id || null;
 
@@ -154,7 +153,8 @@ export function CreatorProfileView({ onNavigate: _onNavigate }: { onNavigate: (p
 
   useEffect(() => {
     const handleClick = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+      const target = e.target as HTMLElement | null;
+      if (!target?.closest('[data-post-menu]')) {
         setOpenMenuId(null);
       }
     };
@@ -196,7 +196,10 @@ export function CreatorProfileView({ onNavigate: _onNavigate }: { onNavigate: (p
   const handleDelete = async (contentId: string) => {
     const { error } = await deleteContent(contentId);
     if (error) addToast(error, 'error');
-    else addToast('Post deleted.', 'success');
+    else {
+      addToast('Post deleted.', 'success');
+      loadCreatorStats();
+    }
   };
 
   const handleTogglePrivate = async (contentId: string, isPrivate: boolean) => {
@@ -462,8 +465,9 @@ export function CreatorProfileView({ onNavigate: _onNavigate }: { onNavigate: (p
                     <ActionButton icon={Power} label={isActive ? 'Deactivate' : 'Activate'} onClick={() => handleToggleActive(item.id, !isActive)} color={isActive ? 'amber' : 'emerald'} />
                     <div className="flex-1" />
 
-                    <div ref={menuRef} className="relative">
+                    <div data-post-menu className="relative">
                       <button
+                        type="button"
                         onClick={() => setOpenMenuId(openMenuId === item.id ? null : item.id)}
                         className="p-2 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
                         title="More options"
@@ -471,8 +475,9 @@ export function CreatorProfileView({ onNavigate: _onNavigate }: { onNavigate: (p
                         <MoreVertical size={16} />
                       </button>
                       {openMenuId === item.id && (
-                        <div className="absolute right-0 bottom-full mb-1 w-44 rounded-xl glass border border-slate-200 dark:border-zinc-700 shadow-xl py-1.5 z-50 animate-scale-in">
+                        <div className="absolute right-0 bottom-full mb-1 w-44 rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 shadow-xl py-1.5 z-50 animate-scale-in">
                           <button
+                            type="button"
                             onClick={() => { openEditPost(item.id); setOpenMenuId(null); }}
                             className="w-full flex items-center gap-2.5 px-3 py-2 text-sm text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
                           >
@@ -480,6 +485,7 @@ export function CreatorProfileView({ onNavigate: _onNavigate }: { onNavigate: (p
                             Edit Post
                           </button>
                           <button
+                            type="button"
                             onClick={() => { handleTogglePrivate(item.id, !isPrivate); setOpenMenuId(null); }}
                             className="w-full flex items-center gap-2.5 px-3 py-2 text-sm text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
                           >
@@ -487,6 +493,7 @@ export function CreatorProfileView({ onNavigate: _onNavigate }: { onNavigate: (p
                             {isPrivate ? 'Make Public' : 'Make Private'}
                           </button>
                           <button
+                            type="button"
                             onClick={() => { handleDuplicate(item.id); setOpenMenuId(null); }}
                             className="w-full flex items-center gap-2.5 px-3 py-2 text-sm text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
                           >
@@ -495,6 +502,7 @@ export function CreatorProfileView({ onNavigate: _onNavigate }: { onNavigate: (p
                           </button>
                           <div className="h-px bg-slate-200 dark:bg-zinc-700 my-1" />
                           <button
+                            type="button"
                             onClick={() => { handleDelete(item.id); setOpenMenuId(null); }}
                             className="w-full flex items-center gap-2.5 px-3 py-2 text-sm text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition-colors"
                           >
@@ -505,7 +513,7 @@ export function CreatorProfileView({ onNavigate: _onNavigate }: { onNavigate: (p
                       )}
                     </div>
 
-                    <button onClick={() => handleDelete(item.id)} className="p-2 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-50 transition-colors" title="Delete">
+                    <button type="button" onClick={() => handleDelete(item.id)} className="p-2 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-50 transition-colors" title="Delete">
                       <Trash2 size={14} />
                     </button>
                   </div>
@@ -561,7 +569,6 @@ export function CreatorAnalyticsView({ onNavigate: _onNavigate }: { onNavigate: 
   const totalViews = myContent.reduce((sum, item) => sum + (item.views_count || 0), 0);
   const grossRevenue = Math.round(liveGross * ratio * 100) / 100;
   const netRevenue = Math.round(liveNet * ratio * 100) / 100;
-  const platformFees = Math.round((grossRevenue - netRevenue) * 100) / 100;
   const totalSales = Math.round(liveSalesCount * ratio);
 
   const salesByPostId = new Map(postSales.map((r) => [r.content_id, r.sales_count]));
@@ -589,10 +596,6 @@ export function CreatorAnalyticsView({ onNavigate: _onNavigate }: { onNavigate: 
           <div className="flex items-center justify-between py-2 border-b border-slate-100">
             <span className="text-sm text-slate-600">Gross Content Sales</span>
             <span className="text-sm font-semibold text-slate-900">${grossRevenue.toFixed(2)}</span>
-          </div>
-          <div className="flex items-center justify-between py-2 border-b border-slate-100">
-            <span className="text-sm text-slate-600">Platform Fee (30%)</span>
-            <span className="text-sm font-semibold text-rose-500">-${platformFees.toFixed(2)}</span>
           </div>
           <div className="flex items-center justify-between py-2 border-b border-slate-100">
             <span className="text-sm text-slate-600">Net Earnings (70%)</span>
@@ -695,7 +698,7 @@ function ActionButton({
     emerald: 'text-emerald-600 hover:bg-emerald-50',
   };
   return (
-    <button onClick={onClick} className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${colorClasses[color]}`}>
+    <button type="button" onClick={onClick} className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${colorClasses[color]}`}>
       <Icon size={13} />
       {label}
     </button>
