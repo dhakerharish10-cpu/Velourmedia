@@ -117,16 +117,12 @@ export function KycPage() {
         return;
       }
 
-      // 1. Upload Front Document to kyc-documents bucket
       const frontPath = await uploadKycFile(user.id, frontFile, 'front');
-
-      // 2. Upload Back Document if provided
       let backPath: string | null = null;
       if (backFile) {
         backPath = await uploadKycFile(user.id, backFile, 'back');
       }
 
-      // 3. Update Profiles Table
       const updateData: Record<string, unknown> = {
         kyc_status: 'pending',
         kyc_document_type: docType,
@@ -135,10 +131,7 @@ export function KycPage() {
       };
 
       const { error: profileError } = await updateProfile(updateData as Parameters<typeof updateProfile>[0]);
-
-      if (profileError) {
-        throw new Error(profileError);
-      }
+      if (profileError) throw new Error(profileError);
 
       setStatus('pending');
       addToast('KYC documents submitted. Verification typically takes 24-48 hours.', 'success');
@@ -180,14 +173,28 @@ export function KycPage() {
       ifsc_code: ifscCode.trim().toUpperCase(),
       pan_card_number: panCard.trim().toUpperCase(),
     });
-    setSavingBank(false);
 
+    if (error) {
+      setSavingBank(false);
+      addToast(error, 'error');
+      return;
+    }
+
+    await updateProfile({ preferred_payout_method: 'bank' } as Parameters<typeof updateProfile>[0]);
+    setSavingBank(false);
+    setBankEditMode(false);
+    addToast('Bank account details saved successfully.', 'success');
+  };
+
+  const handleSetBankPreferred = async () => {
+    setSavingPayout(true);
+    const { error } = await updateProfile({ preferred_payout_method: 'bank' } as Parameters<typeof updateProfile>[0]);
+    setSavingPayout(false);
     if (error) {
       addToast(error, 'error');
       return;
     }
-    setBankEditMode(false);
-    addToast('Bank account details saved successfully.', 'success');
+    addToast('Bank Transfer set as your preferred payout method.', 'success');
   };
 
   const handleSavePayoutMethod = async () => {
@@ -353,7 +360,7 @@ export function KycPage() {
                     <span className="text-sm font-medium text-slate-900 dark:text-white">{bankDetails.pan_card_number}</span>
                   </div>
                 )}
-                <div className="pt-2">
+                <div className="flex items-center gap-4 pt-2">
                   <button
                     type="button"
                     onClick={() => setBankEditMode(true)}
@@ -361,6 +368,16 @@ export function KycPage() {
                   >
                     Edit details
                   </button>
+                  {profile?.preferred_payout_method !== 'bank' && (
+                    <button
+                      type="button"
+                      onClick={handleSetBankPreferred}
+                      disabled={savingPayout}
+                      className="px-4 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-500 transition-colors disabled:opacity-50"
+                    >
+                      {savingPayout ? 'Saving...' : 'Set as Default'}
+                    </button>
+                  )}
                 </div>
               </div>
             ) : (
@@ -510,7 +527,6 @@ export function KycPage() {
 
       {status === 'unverified' && (
         <>
-          {/* Document type */}
           <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-sm p-5 space-y-4">
             <h3 className="text-base font-semibold text-slate-900 dark:text-white">Document Type</h3>
             <div className="grid grid-cols-3 gap-3">
@@ -535,7 +551,6 @@ export function KycPage() {
             </div>
           </div>
 
-          {/* Upload front & back */}
           <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-sm p-5 space-y-4">
             <h3 className="text-base font-semibold text-slate-900 dark:text-white">Upload Documents</h3>
             <FileUpload label="Front of document" file={frontFile} onChange={setFrontFile} />
