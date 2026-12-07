@@ -9,6 +9,7 @@ import { useState, useEffect, useCallback } from 'react';
 type FilterPill = 'All' | 'Earning' | 'Bonus' | 'Withdrawal' | 'Adjustment';
 
 const MIN_WITHDRAWAL = 30;
+const HOLD_MS = 7 * 24 * 60 * 60 * 1000;
 
 interface SaleRow {
   id: string;
@@ -19,28 +20,41 @@ interface SaleRow {
 }
 
 export function WalletPage() {
-  const { user, profile, profiles, payouts, requestPayout, addToast, bankDetails, balances: activeBalances } = useStore();
+  const { user, profile, payouts, requestPayout, addToast, bankDetails } = useStore();
   const [filter, setFilter] = useState<FilterPill>('All');
   const [withdrawAmount, setWithdrawAmount] = useState('');
   const [withdrawing, setWithdrawing] = useState(false);
   const [sales, setSales] = useState<SaleRow[]>([]);
   const [liveBalance, setLiveBalance] = useState(0);
-  const [overall, setOverall] = useState<{ total_sales: number; total_earnings: number; pending_balance: number; available_balance: number } | null>(null);
 
-  const creatorId = profile?.id || user?.id || null;
+  const ownerId = user?.id || profile?.id || null;
 
   const loadSales = useCallback(async () => {
-    if (!user) return;
-    // Overall wallet: sales across ALL creator profiles owned by this account
-    const [txRes, purchRes, aggRes] = await Promise.all([
-      supabase.from('transactions').select('id, created_at, amount, raw_payload, content_id, creator_earnings').order('created_at', { ascending: false }),
-      supabase.from('purchases').select('id, created_at, amount_paid, payment_id, net_to_creator, status, content:content(id, title, creator_id)').order('created_at', { ascending: false }),
-      supabase.rpc('get_owned_creators_earnings'),
-    ]);
+    if (!ownerId) return;
 
-    // Every creator profile this account owns (personas included)
-    const ownedIds = new Set<string>(profiles.map((p) => p.id as string));
-    if (user.id) ownedIds.add(user.id);
+    const { data: ownedProfiles } = await supabase
+      .from('profiles')
+      .select('id')
+      .or(`id.eq.${ownerId},owner_id.eq.${ownerId}`);
+
+    const creatorIdSet = new Set<string>([ownerId]);
+    if (profile?.id) creatorIdSet.add(profile.id);
+    for (const p of (ownedProfiles || []) as Array<{ id: string }>) {
+      if (p.id) creatorIdSet.add(p.id);
+    }
+    const creatorIds = Array.from(creatorIdSet);
+
+    const [txRes, purchRes] = await Promise.all([
+      supabase
+        .from('transactions')
+        .select('id, created_at, amount, raw_payload, content_id, creator_earnings, creator_id')
+        .in('creator_id', creatorIds)
+        .order('created_at', { ascending: false }),
+      supabase
+        .from('purchases')
+        .select('id, created_at, amount_paid, net_to_creator, payment_id, status, content:content(id, title, creator_id)')
+        .order('created_at', { ascending: false }),
+    ]);
 
     const merged: SaleRow[] = [];
     const seen = new Set<string>();
@@ -48,35 +62,36 @@ export function WalletPage() {
     for (const p of (purchRes.data || []) as Array<Record<string, unknown>>) {
       const content = p.content as Record<string, unknown> | undefined;
       const contentCreatorId = content?.creator_id as string | undefined;
-      // Only purchases of content owned by this account (any persona)
-      if (!contentCreatorId || !ownedIds.has(contentCreatorId)) continue;
+      if (!contentCreatorId || !creatorIdSet.has(contentCreatorId)) continue;
       if (p.status && p.status !== 'active' && p.status !== 'completed') continue;
-      const pid = p.id as string;
-      if (seen.has(pid)) continue;
+
+      const pid = String(p.id);
       seen.add(pid);
-      if (p.payment_id) seen.add(`pay:${p.payment_id}`);
+      if (p.payment_id) seen.add(String(p.payment_id));
+
       const amount = Number(p.amount_paid || 0);
       const storedNet = Number(p.net_to_creator);
-      const net = Number.isFinite(storedNet) && storedNet > 0
+      const creatorEarnings = Number.isFinite(storedNet) && storedNet > 0
         ? storedNet
         : Math.round(amount * 0.7 * 100) / 100;
+
       merged.push({
         id: pid,
-        date: p.created_at as string,
+        date: String(p.created_at),
         title: (content?.title as string) || null,
         amount,
-        creator_earnings: net,
+        creator_earnings: creatorEarnings,
       });
     }
 
     for (const t of (txRes.data || []) as Array<Record<string, unknown>>) {
-      const tid = t.id as string;
-      if (seen.has(tid)) continue;
+      const tid = String(t.id);
       const raw = t.raw_payload as Record<string, unknown> | undefined;
       const rawData = raw?.data as Record<string, unknown> | undefined;
       const paymentId = rawData?.id ? String(rawData.id) : null;
-      if (paymentId && seen.has(`pay:${paymentId}`)) continue;
-      seen.add(tid);
+
+      if (seen.has(tid) || (paymentId && seen.has(paymentId))) continue;
+
       let amount = Number(t.amount || 0);
       let creatorEarnings = Number(t.creator_earnings || 0);
       if (amount === 0 || creatorEarnings === 0) {
@@ -87,17 +102,19 @@ export function WalletPage() {
         if (creatorEarnings === 0) creatorEarnings = Math.round(amount * 0.7 * 100) / 100;
       }
       if (amount <= 0) continue;
+
       let title: string | null = null;
       if (t.content_id) {
         const { data: c } = await supabase.from('content').select('title').eq('id', t.content_id).maybeSingle();
-        title = (c as Record<string, unknown> | null)?.title as string || null;
+        title = ((c as Record<string, unknown> | null)?.title as string) || null;
       }
       if (!title) {
         title = (rawData?.title as string) || null;
       }
+
       merged.push({
         id: tid,
-        date: t.created_at as string,
+        date: String(t.created_at),
         title,
         amount,
         creator_earnings: creatorEarnings,
@@ -106,28 +123,17 @@ export function WalletPage() {
 
     merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
     setSales(merged);
-    setLiveBalance(merged.reduce((s, r) => s + r.creator_earnings, 0));
-
-    if (!aggRes.error && Array.isArray(aggRes.data) && aggRes.data.length > 0) {
-      const row = aggRes.data[0] as Record<string, unknown>;
-      setOverall({
-        total_sales: Number(row.total_sales || 0),
-        total_earnings: Number(row.total_earnings || 0),
-        pending_balance: Number(row.pending_balance || 0),
-        available_balance: Number(row.available_balance || 0),
-      });
-    }
-  }, [user, profiles]);
+    setLiveBalance(Math.round(merged.reduce((s, r) => s + r.creator_earnings, 0) * 100) / 100);
+  }, [ownerId, profile?.id]);
 
   useEffect(() => {
     loadSales();
   }, [loadSales]);
 
-  // Realtime: live-update when a new sale comes in for ANY owned creator
   useEffect(() => {
-    if (!user) return;
+    if (!ownerId) return;
     const channel = supabase
-      .channel('wallet-transactions-realtime')
+      .channel('wallet-overall-realtime')
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'transactions' }, () => {
         loadSales();
       })
@@ -136,12 +142,28 @@ export function WalletPage() {
       })
       .subscribe();
     return () => { supabase.removeChannel(channel); };
-  }, [user, loadSales]);
+  }, [ownerId, loadSales]);
 
-  const pendingBalance = overall ? overall.pending_balance : Number(activeBalances?.pending_balance || 0);
-  const availableBalance = overall ? overall.available_balance : Number(activeBalances?.available_balance || 0);
+  const now = Date.now();
+  const pendingBalance = Math.round(
+    sales
+      .filter((s) => now - new Date(s.date).getTime() < HOLD_MS)
+      .reduce((sum, s) => sum + s.creator_earnings, 0) * 100
+  ) / 100;
 
-  const pendingPayouts = payouts.filter((p) => p.status === 'pending' || p.status === 'processing').reduce((s, p) => s + Number(p.amount_usd), 0);
+  const maturedEarnings = sales
+    .filter((s) => now - new Date(s.date).getTime() >= HOLD_MS)
+    .reduce((sum, s) => sum + s.creator_earnings, 0);
+
+  const usedPayouts = payouts
+    .filter((p) => ['pending', 'processing', 'success', 'completed'].includes(String(p.status)))
+    .reduce((s, p) => s + Number(p.amount_usd || 0), 0);
+
+  const availableBalance = Math.max(0, Math.round((maturedEarnings - usedPayouts) * 100) / 100);
+
+  const pendingPayouts = payouts
+    .filter((p) => ['pending', 'processing'].includes(String(p.status)))
+    .reduce((s, p) => s + Number(p.amount_usd || 0), 0);
 
   const canWithdraw = availableBalance >= MIN_WITHDRAWAL;
   const hasPayoutMethod = !!bankDetails?.bank_account_number || !!profile?.upi_id || !!profile?.crypto_wallet_address;
@@ -200,7 +222,7 @@ export function WalletPage() {
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Wallet</h1>
-        <p className="text-sm text-slate-500 dark:text-zinc-400 mt-1">Your earnings, withdrawals, and sales history.</p>
+        <p className="text-sm text-slate-500 dark:text-zinc-400 mt-1">Your overall earnings across all creators, withdrawals, and sales history.</p>
       </div>
 
       {/* Single Total Net Wallet Balance card */}
@@ -211,12 +233,8 @@ export function WalletPage() {
         </div>
         <p className="text-4xl font-bold tracking-tight">${liveBalance.toFixed(2)}</p>
         <p className="text-xs text-indigo-100/80 mt-2">
-          Your 70% earnings from all sales across every creator profile (live)
+          Your 70% earnings from {sales.length} total {sales.length === 1 ? 'sale' : 'sales'} across all creators (live)
         </p>
-        <div className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold">
-          <ShoppingBag size={12} />
-          {overall ? overall.total_sales : sales.length} total sales
-        </div>
       </div>
 
       {/* Secondary balance cards */}
