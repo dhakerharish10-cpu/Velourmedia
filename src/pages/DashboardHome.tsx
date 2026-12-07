@@ -100,7 +100,7 @@ export function DashboardHome({ onNavigate }: { onNavigate: (path: string) => vo
   const grossRevenue = Number(earnings?.content_revenue || 0);
   const platformFees = Number(earnings?.platform_fees_paid || 0);
   const netRevenue = grossRevenue - platformFees;
-  const totalSales = earnings?.total_sales || 0;
+  const totalSales = earnings?.total_sales ?? 0;
   const totalPosts = myContent.length;
   const totalViews = myContent.reduce((sum, item) => sum + (item.views_count || 0), 0);
   const profileLink = profile?.username ? getProfileLink(profile.username) : '';

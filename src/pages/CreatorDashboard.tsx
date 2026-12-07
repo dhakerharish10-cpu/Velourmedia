@@ -412,31 +412,44 @@ export function CreatorProfileView({ onNavigate: _onNavigate }: { onNavigate: (p
 }
 
 export function CreatorAnalyticsView({ onNavigate: _onNavigate }: { onNavigate: (path: string) => void }) {
-  const { user, myContent, earnings, salesVisibilityPercent, profile } = useStore();
+  const { user, myContent, earnings, salesVisibilityPercent, profile, profiles } = useStore();
   const [postSales, setPostSales] = useState<Array<{ content_id: string; title: string; sales_count: number; gross: number; net: number }>>([]);
   const [liveGross, setLiveGross] = useState(0);
+  const [overall, setOverall] = useState<{ total_sales: number; total_earnings: number } | null>(null);
 
   const creatorId = profile?.id || user?.id || null;
 
   const loadPostSales = useCallback(async () => {
-    if (!creatorId) return;
+    if (!user) return;
 
-    const { data: purchaseRows, error: salesError } = await supabase
-      .from('purchases')
-      .select('content_id, amount_paid, net_to_creator, content:content(id, title, creator_id)');
-    if (salesError) {
-      console.error('Failed to load sales:', salesError.message);
-      return;
+    // Overall analytics: sales across ALL creator profiles owned by this account
+    const ownedIds = new Set<string>(profiles.map((p) => p.id as string));
+    if (user.id) ownedIds.add(user.id);
+
+    const [purchaseRows, aggRes] = await Promise.all([
+      supabase
+        .from('purchases')
+        .select('id, content_id, amount_paid, net_to_creator, status, content:content(id, title, creator_id)'),
+      supabase.rpc('get_owned_creators_earnings'),
+    ]);
+
+    if (!aggRes.error && Array.isArray(aggRes.data) && aggRes.data.length > 0) {
+      const row = aggRes.data[0] as Record<string, unknown>;
+      setOverall({
+        total_sales: Number(row.total_sales || 0),
+        total_earnings: Number(row.total_earnings || 0),
+      });
     }
 
     const postMap = new Map<string, { title: string; sales_count: number; gross: number; net: number }>();
 
-    for (const p of (purchaseRows || []) as unknown as Array<Record<string, unknown>>) {
+    for (const p of (purchaseRows.data || []) as unknown as Array<Record<string, unknown>>) {
       const cid = p.content_id as string;
       if (!cid) continue;
       const content = p.content as Record<string, unknown> | undefined;
       const contentCreatorId = content?.creator_id as string | undefined;
-      if (contentCreatorId !== creatorId) continue;
+      if (!contentCreatorId || !ownedIds.has(contentCreatorId)) continue;
+      if (p.status && p.status !== 'active' && p.status !== 'completed') continue;
       const title = (content?.title as string) || 'Unknown';
       const amount = Number(p.amount_paid || 0);
       const storedNet = Number(p.net_to_creator);
@@ -459,22 +472,22 @@ export function CreatorAnalyticsView({ onNavigate: _onNavigate }: { onNavigate: 
     }));
     setPostSales(rows);
     setLiveGross(rows.reduce((sum, r) => sum + r.gross, 0));
-  }, [creatorId]);
+  }, [user, profiles]);
 
   useEffect(() => {
     loadPostSales();
   }, [loadPostSales]);
 
   useEffect(() => {
-    if (!creatorId) return;
+    if (!user) return;
     const channel = supabase
-      .channel(`creator-sales-${creatorId}`)
+      .channel(`creator-sales-${user.id}`)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'purchases' }, () => {
         loadPostSales();
       })
       .subscribe();
     return () => { supabase.removeChannel(channel); };
-  }, [creatorId, loadPostSales]);
+  }, [user, loadPostSales]);
 
   if (!user) return null;
 
@@ -486,7 +499,9 @@ export function CreatorAnalyticsView({ onNavigate: _onNavigate }: { onNavigate: 
     ? Math.round(liveNet * 100) / 100
     : Math.round(grossRevenue * 0.7 * 100) / 100;
   const platformFees = Math.round((grossRevenue - netRevenue) * 100) / 100;
-  const totalSales = postSales.reduce((s, r) => s + r.sales_count, 0) || Math.round((earnings?.total_sales || 0) * ratio);
+  const totalSales = overall
+    ? overall.total_sales
+    : postSales.reduce((s, r) => s + r.sales_count, 0) || Math.round((earnings?.total_sales || 0) * ratio);
 
   const sortedByViews = [...myContent].sort((a, b) => (b.views_count || 0) - (a.views_count || 0)).slice(0, 5);
 
@@ -494,7 +509,7 @@ export function CreatorAnalyticsView({ onNavigate: _onNavigate }: { onNavigate: 
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold text-slate-900">Analytics</h1>
-        <p className="text-sm text-slate-500 mt-1">Track your performance and top content.</p>
+        <p className="text-sm text-slate-500 mt-1">Overall performance across all your creator profiles.</p>
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
