@@ -4,7 +4,7 @@ import { Navbar } from '../components/Navbar';
 import { ContentCard } from '../components/ContentCard';
 import { AuthModal } from '../components/AuthModal';
 import type { Profile, Content } from '../lib/types';
-import { User as UserIcon, ArrowLeft, ShoppingBag, DollarSign } from 'lucide-react';
+import { User as UserIcon, ArrowLeft } from 'lucide-react';
 
 export type CreatorProfileStatus = 'loading' | 'ready' | 'not_found' | 'error';
 
@@ -119,42 +119,6 @@ export function CreatorProfile({ username, onNavigate }: CreatorProfileProps) {
   const decodedUsername = safeDecode(username);
   const { profile: creator, status } = useCreatorProfile(decodedUsername);
   const { posts: content, loading: postsLoading } = useCreatorPosts(creator?.id);
-  const [creatorStats, setCreatorStats] = useState<{ sales: number; earned: number } | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    setCreatorStats(null);
-    if (!creator?.id) return;
-    (async () => {
-      // Strictly this creator's sales only
-      const { data: contentIds } = await supabase
-        .from('content')
-        .select('id')
-        .eq('creator_id', creator.id);
-      if (!active) return;
-      const ids = (contentIds || []).map((c) => c.id as string);
-      if (ids.length === 0) {
-        setCreatorStats({ sales: 0, earned: 0 });
-        return;
-      }
-      const { data: rows } = await supabase
-        .from('purchases')
-        .select('id, amount_paid, net_to_creator, status')
-        .in('content_id', ids);
-      if (!active) return;
-      let sales = 0;
-      let earned = 0;
-      for (const r of (rows || []) as Array<Record<string, unknown>>) {
-        if (r.status && r.status !== 'active' && r.status !== 'completed') continue;
-        sales += 1;
-        const amount = Number(r.amount_paid || 0);
-        const storedNet = Number(r.net_to_creator);
-        earned += Number.isFinite(storedNet) && storedNet > 0 ? storedNet : Math.round(amount * 0.7 * 100) / 100;
-      }
-      setCreatorStats({ sales, earned: Math.round(earned * 100) / 100 });
-    })();
-    return () => { active = false; };
-  }, [creator?.id]);
 
   const loading = status === 'loading' || (status === 'ready' && postsLoading);
 
@@ -205,14 +169,6 @@ export function CreatorProfile({ username, onNavigate }: CreatorProfileProps) {
                     {creator.bio}
                   </p>
                 )}
-                <div className="flex items-center gap-4 mt-2 text-xs">
-                  <span className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-zinc-300">
-                    <ShoppingBag size={12} /> {creatorStats ? creatorStats.sales : '–'} sales
-                  </span>
-                  <span className="inline-flex items-center gap-1 font-medium text-emerald-600 dark:text-emerald-400">
-                    <DollarSign size={12} /> {creatorStats ? `${creatorStats.earned.toFixed(2)}` : '–'} earned
-                  </span>
-                </div>
               </div>
             </div>
 
