@@ -25,12 +25,105 @@ function StatCard({ icon: Icon, label, value, accent }: { icon: LucideIcon; labe
   );
 }
 
+async function fetchCreatorLiveSales(creatorId: string) {
+  const [purchRes, txRes] = await Promise.all([
+    supabase
+      .from('purchases')
+      .select('id, content_id, amount_paid, net_to_creator, payment_id, status, content:content(id, title, creator_id)'),
+    supabase
+      .from('transactions')
+      .select('id, content_id, amount, creator_earnings, raw_payload')
+      .eq('creator_id', creatorId),
+  ]);
+
+  const seen = new Set<string>();
+  const postMap = new Map<string, { title: string; sales_count: number; gross: number; net: number }>();
+  let totalGross = 0;
+  let totalNet = 0;
+  let totalCount = 0;
+
+  for (const p of (purchRes.data || []) as Array<Record<string, unknown>>) {
+    const content = p.content as Record<string, unknown> | undefined;
+    if (content?.creator_id !== creatorId) continue;
+    if (p.status && p.status !== 'active' && p.status !== 'completed') continue;
+
+    const pid = String(p.id);
+    seen.add(pid);
+    if (p.payment_id) seen.add(String(p.payment_id));
+
+    const cid = (p.content_id as string) || 'unknown';
+    const title = (content?.title as string) || 'Unknown';
+    const amount = Number(p.amount_paid || 0);
+    const storedNet = Number(p.net_to_creator);
+    const net = Number.isFinite(storedNet) && storedNet > 0
+      ? storedNet
+      : Math.round(amount * 0.7 * 100) / 100;
+
+    totalGross += amount;
+    totalNet += net;
+    totalCount += 1;
+
+    const existing = postMap.get(cid) || { title, sales_count: 0, gross: 0, net: 0 };
+    existing.sales_count += 1;
+    existing.gross += amount;
+    existing.net += net;
+    postMap.set(cid, existing);
+  }
+
+  for (const t of (txRes.data || []) as Array<Record<string, unknown>>) {
+    const tid = String(t.id);
+    const raw = t.raw_payload as Record<string, unknown> | undefined;
+    const rawData = raw?.data as Record<string, unknown> | undefined;
+    const paymentId = rawData?.id ? String(rawData.id) : null;
+    if (seen.has(tid) || (paymentId && seen.has(paymentId))) continue;
+
+    let amount = Number(t.amount || 0);
+    let net = Number(t.creator_earnings || 0);
+    if (amount === 0 || net === 0) {
+      const netAmount = rawData ? Number(rawData.net_amount || 0) : 0;
+      const initialPrice = rawData ? Number(rawData.initial_price || 0) : 0;
+      if (netAmount > 0) amount = netAmount;
+      else if (initialPrice > 0) amount = initialPrice;
+      if (net === 0) net = Math.round(amount * 0.7 * 100) / 100;
+    }
+    if (amount <= 0) continue;
+
+    const cid = (t.content_id as string) || `tx-${tid}`;
+    const title = (rawData?.title as string) || 'Sale';
+
+    totalGross += amount;
+    totalNet += net;
+    totalCount += 1;
+
+    const existing = postMap.get(cid) || { title, sales_count: 0, gross: 0, net: 0 };
+    existing.sales_count += 1;
+    existing.gross += amount;
+    existing.net += net;
+    postMap.set(cid, existing);
+  }
+
+  const rows = Array.from(postMap.entries()).map(([content_id, data]) => ({
+    content_id,
+    title: data.title,
+    sales_count: data.sales_count,
+    gross: Math.round(data.gross * 100) / 100,
+    net: Math.round(data.net * 100) / 100,
+  }));
+
+  return {
+    rows,
+    totalGross: Math.round(totalGross * 100) / 100,
+    totalNet: Math.round(totalNet * 100) / 100,
+    totalCount,
+  };
+}
+
 export function CreatorProfileView({ onNavigate: _onNavigate }: { onNavigate: (path: string) => void }) {
   const {
-    user, profile, myContent, earnings, getProfileLink, addToast,
+    user, profile, myContent, getProfileLink, addToast,
     openPersonaSwitcher, profiles, openProfileEdit, openUpload,
     deleteContent, togglePrivate, togglePublished, duplicateContent,
-    salesVisibilityPercent,
+    salesVisibilityPercent, openEditPost,
   } = useStore();
   const [copied, setCopied] = useState(false);
   const [filter, setFilter] = useState<FilterTab>('ALL');
@@ -38,7 +131,26 @@ export function CreatorProfileView({ onNavigate: _onNavigate }: { onNavigate: (p
   const [sort, setSort] = useState<SortOption>('Newest');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [liveCreatorEarned, setLiveCreatorEarned] = useState(0);
+  const [postStats, setPostStats] = useState<Record<string, { sales: number; earned: number }>>({});
   const menuRef = useRef<HTMLDivElement>(null);
+
+  const creatorId = profile?.id || user?.id || null;
+
+  const loadCreatorStats = useCallback(async () => {
+    if (!creatorId) return;
+    const { rows, totalNet } = await fetchCreatorLiveSales(creatorId);
+    const map: Record<string, { sales: number; earned: number }> = {};
+    for (const r of rows) {
+      map[r.content_id] = { sales: r.sales_count, earned: r.net };
+    }
+    setPostStats(map);
+    setLiveCreatorEarned(totalNet);
+  }, [creatorId]);
+
+  useEffect(() => {
+    loadCreatorStats();
+  }, [loadCreatorStats]);
 
   useEffect(() => {
     const handleClick = (e: MouseEvent) => {
@@ -50,14 +162,12 @@ export function CreatorProfileView({ onNavigate: _onNavigate }: { onNavigate: (p
     return () => document.removeEventListener('mousedown', handleClick);
   }, []);
 
-  const { openEditPost } = useStore();
-
   if (!user) return null;
 
   const profileLink = profile?.username ? getProfileLink(profile.username) : '';
   const totalViews = myContent.reduce((sum, item) => sum + (item.views_count || 0), 0);
   const ratio = salesVisibilityPercent / 100;
-  const totalRevenue = Number(earnings?.content_revenue || 0) * ratio;
+  const totalRevenue = liveCreatorEarned * ratio;
 
   const handleCopyProfileLink = async () => {
     if (!profileLink) return;
@@ -73,7 +183,6 @@ export function CreatorProfileView({ onNavigate: _onNavigate }: { onNavigate: (p
 
   const handleCopyPostLink = async (item: { id: string; short_code?: string | null }) => {
     const link = postShareLink({ id: item.id, short_code: item.short_code });
-
     try {
       await navigator.clipboard.writeText(link);
       setCopiedId(item.id);
@@ -110,24 +219,22 @@ export function CreatorProfileView({ onNavigate: _onNavigate }: { onNavigate: (p
 
   const filteredPosts = useMemo(() => {
     let result = [...myContent];
-
     if (filter === 'ACTIVE') result = result.filter((p) => p.is_published);
     else if (filter === 'INACTIVE') result = result.filter((p) => !p.is_published);
-
     if (search.trim()) {
       const q = search.toLowerCase();
       result = result.filter((p) => p.title.toLowerCase().includes(q));
     }
-
     switch (sort) {
       case 'Oldest': result.sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()); break;
       case 'Most Views': result.sort((a, b) => (b.views_count || 0) - (a.views_count || 0)); break;
-      case 'Most Sales': result.sort((a, b) => (b.sales_count || 0) - (a.sales_count || 0)); break;
+      case 'Most Sales':
+        result.sort((a, b) => (postStats[b.id]?.sales ?? 0) - (postStats[a.id]?.sales ?? 0));
+        break;
       default: result.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
     }
-
     return result;
-  }, [myContent, filter, search, sort]);
+  }, [myContent, filter, search, sort, postStats]);
 
   const activeCount = myContent.filter((p) => p.is_published).length;
   const inactiveCount = myContent.filter((p) => !p.is_published).length;
@@ -282,7 +389,8 @@ export function CreatorProfileView({ onNavigate: _onNavigate }: { onNavigate: (p
               const itemLink = postShareLink({ id: item.id, short_code: (item as { short_code?: string | null }).short_code });
               const isPrivate = item.is_private;
               const isActive = item.is_published;
-              const earned = Number(item.earned_amount || 0);
+              const liveSales = postStats[item.id]?.sales ?? 0;
+              const earned = postStats[item.id]?.earned ?? 0;
 
               return (
                 <div key={item.id} className="group rounded-xl bg-white border border-slate-200 p-4 hover:border-slate-300 transition-colors">
@@ -328,7 +436,7 @@ export function CreatorProfileView({ onNavigate: _onNavigate }: { onNavigate: (p
                           <Eye size={12} /> {item.views_count || 0}
                         </span>
                         <span className="flex items-center gap-1 text-xs text-slate-500">
-                          <ShoppingBag size={12} /> {Math.round((item.sales_count || 0) * ratio)}
+                          <ShoppingBag size={12} /> {Math.round(liveSales * ratio)}
                         </span>
                         <span className="flex items-center gap-1 text-xs text-slate-500">
                           ${Number(item.price).toFixed(2)}
@@ -343,11 +451,11 @@ export function CreatorProfileView({ onNavigate: _onNavigate }: { onNavigate: (p
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 mt-3 pt-3 border-t border-slate-100">
-                    <ActionButton 
-                      icon={copiedId === item.id ? Check : Copy} 
-                      label={copiedId === item.id ? 'Copied' : 'Copy'} 
-                      onClick={() => handleCopyPostLink(item)} 
-                      color="indigo" 
+                    <ActionButton
+                      icon={copiedId === item.id ? Check : Copy}
+                      label={copiedId === item.id ? 'Copied' : 'Copy'}
+                      onClick={() => handleCopyPostLink(item)}
+                      color="indigo"
                     />
                     <ActionButton icon={Duplicate} label="Duplicate" onClick={() => handleDuplicate(item.id)} color="slate" />
                     <ActionButton icon={isPrivate ? Unlock : Lock} label={isPrivate ? 'Make public' : 'Make private'} onClick={() => handleTogglePrivate(item.id, !isPrivate)} color="slate" />
@@ -412,104 +520,60 @@ export function CreatorProfileView({ onNavigate: _onNavigate }: { onNavigate: (p
 }
 
 export function CreatorAnalyticsView({ onNavigate: _onNavigate }: { onNavigate: (path: string) => void }) {
-  const { user, myContent, earnings, salesVisibilityPercent, profile, profiles } = useStore();
+  const { user, myContent, salesVisibilityPercent, profile } = useStore();
   const [postSales, setPostSales] = useState<Array<{ content_id: string; title: string; sales_count: number; gross: number; net: number }>>([]);
   const [liveGross, setLiveGross] = useState(0);
-  const [overall, setOverall] = useState<{ total_sales: number; total_earnings: number } | null>(null);
+  const [liveNet, setLiveNet] = useState(0);
+  const [liveSalesCount, setLiveSalesCount] = useState(0);
 
   const creatorId = profile?.id || user?.id || null;
 
-  const loadPostSales = useCallback(async () => {
-    if (!user) return;
-
-    // Overall analytics: sales across ALL creator profiles owned by this account
-    const ownedIds = new Set<string>(profiles.map((p) => p.id as string));
-    if (user.id) ownedIds.add(user.id);
-
-    const [purchaseRows, aggRes] = await Promise.all([
-      supabase
-        .from('purchases')
-        .select('id, content_id, amount_paid, net_to_creator, status, content:content(id, title, creator_id)'),
-      supabase.rpc('get_owned_creators_earnings'),
-    ]);
-
-    if (!aggRes.error && Array.isArray(aggRes.data) && aggRes.data.length > 0) {
-      const row = aggRes.data[0] as Record<string, unknown>;
-      setOverall({
-        total_sales: Number(row.total_sales || 0),
-        total_earnings: Number(row.total_earnings || 0),
-      });
-    }
-
-    const postMap = new Map<string, { title: string; sales_count: number; gross: number; net: number }>();
-
-    for (const p of (purchaseRows.data || []) as unknown as Array<Record<string, unknown>>) {
-      const cid = p.content_id as string;
-      if (!cid) continue;
-      const content = p.content as Record<string, unknown> | undefined;
-      const contentCreatorId = content?.creator_id as string | undefined;
-      if (!contentCreatorId || !ownedIds.has(contentCreatorId)) continue;
-      if (p.status && p.status !== 'active' && p.status !== 'completed') continue;
-      const title = (content?.title as string) || 'Unknown';
-      const amount = Number(p.amount_paid || 0);
-      const storedNet = Number(p.net_to_creator);
-      const net = Number.isFinite(storedNet) && storedNet > 0
-        ? storedNet
-        : Math.round(amount * 0.7 * 100) / 100;
-      const existing = postMap.get(cid) || { title, sales_count: 0, gross: 0, net: 0 };
-      existing.sales_count += 1;
-      existing.gross += amount;
-      existing.net += net;
-      postMap.set(cid, existing);
-    }
-
-    const rows = Array.from(postMap.entries()).map(([content_id, data]) => ({
-      content_id,
-      title: data.title,
-      sales_count: data.sales_count,
-      gross: Math.round(data.gross * 100) / 100,
-      net: Math.round(data.net * 100) / 100,
-    }));
+  const loadCreatorAnalytics = useCallback(async () => {
+    if (!creatorId) return;
+    const { rows, totalGross, totalNet, totalCount } = await fetchCreatorLiveSales(creatorId);
     setPostSales(rows);
-    setLiveGross(rows.reduce((sum, r) => sum + r.gross, 0));
-  }, [user, profiles]);
+    setLiveGross(totalGross);
+    setLiveNet(totalNet);
+    setLiveSalesCount(totalCount);
+  }, [creatorId]);
 
   useEffect(() => {
-    loadPostSales();
-  }, [loadPostSales]);
+    loadCreatorAnalytics();
+  }, [loadCreatorAnalytics]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!creatorId) return;
     const channel = supabase
-      .channel(`creator-sales-${user.id}`)
+      .channel(`creator-analytics-${creatorId}`)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'purchases' }, () => {
-        loadPostSales();
+        loadCreatorAnalytics();
+      })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'transactions' }, () => {
+        loadCreatorAnalytics();
       })
       .subscribe();
     return () => { supabase.removeChannel(channel); };
-  }, [user, loadPostSales]);
+  }, [creatorId, loadCreatorAnalytics]);
 
   if (!user) return null;
 
   const ratio = salesVisibilityPercent / 100;
   const totalViews = myContent.reduce((sum, item) => sum + (item.views_count || 0), 0);
-  const grossRevenue = liveGross > 0 ? liveGross : Number(earnings?.content_revenue || 0) * ratio;
-  const liveNet = postSales.reduce((sum, r) => sum + r.net, 0);
-  const netRevenue = liveGross > 0
-    ? Math.round(liveNet * 100) / 100
-    : Math.round(grossRevenue * 0.7 * 100) / 100;
+  const grossRevenue = Math.round(liveGross * ratio * 100) / 100;
+  const netRevenue = Math.round(liveNet * ratio * 100) / 100;
   const platformFees = Math.round((grossRevenue - netRevenue) * 100) / 100;
-  const totalSales = overall
-    ? overall.total_sales
-    : postSales.reduce((s, r) => s + r.sales_count, 0) || Math.round((earnings?.total_sales || 0) * ratio);
+  const totalSales = Math.round(liveSalesCount * ratio);
 
+  const salesByPostId = new Map(postSales.map((r) => [r.content_id, r.sales_count]));
   const sortedByViews = [...myContent].sort((a, b) => (b.views_count || 0) - (a.views_count || 0)).slice(0, 5);
 
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold text-slate-900">Analytics</h1>
-        <p className="text-sm text-slate-500 mt-1">Overall performance across all your creator profiles.</p>
+        <p className="text-sm text-slate-500 mt-1">
+          Performance for @{profile?.username || 'creator'}.
+        </p>
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -524,7 +588,7 @@ export function CreatorAnalyticsView({ onNavigate: _onNavigate }: { onNavigate: 
         <div className="space-y-3">
           <div className="flex items-center justify-between py-2 border-b border-slate-100">
             <span className="text-sm text-slate-600">Gross Content Sales</span>
-            <span className="text-sm font-semibold text-slate-900">${(Number(earnings?.content_revenue || 0) * ratio).toFixed(2)}</span>
+            <span className="text-sm font-semibold text-slate-900">${grossRevenue.toFixed(2)}</span>
           </div>
           <div className="flex items-center justify-between py-2 border-b border-slate-100">
             <span className="text-sm text-slate-600">Platform Fee (30%)</span>
@@ -562,8 +626,8 @@ export function CreatorAnalyticsView({ onNavigate: _onNavigate }: { onNavigate: 
                   <p className="text-sm font-medium text-slate-900 truncate">{item.title}</p>
                   <div className="flex items-center gap-3 text-xs text-slate-400 mt-0.5">
                     <span className="flex items-center gap-1"><Eye size={10} /> {item.views_count || 0}</span>
-                    <span className="flex items-center gap-1"><ShoppingBag size={10} /> {item.sales_count || 0}</span>
-                    <span>{item.price === 0 ? 'Free' : `${Number(item.price).toFixed(2)}`}</span>
+                    <span className="flex items-center gap-1"><ShoppingBag size={10} /> {Math.round((salesByPostId.get(item.id) ?? 0) * ratio)}</span>
+                    <span>{item.price === 0 ? 'Free' : `$${Number(item.price).toFixed(2)}`}</span>
                   </div>
                 </div>
               </div>
@@ -597,9 +661,9 @@ export function CreatorAnalyticsView({ onNavigate: _onNavigate }: { onNavigate: 
                 {postSales.map((r) => (
                   <tr key={r.content_id} className="border-b border-slate-100/50 hover:bg-slate-50 dark:hover:bg-zinc-800/30 transition-colors">
                     <td className="py-2.5 px-3 font-medium text-slate-900 truncate max-w-[200px]">{r.title}</td>
-                    <td className="py-2.5 px-3 text-center text-slate-600">{r.sales_count}</td>
-                    <td className="py-2.5 px-3 text-right font-semibold text-slate-900">${r.gross.toFixed(2)}</td>
-                    <td className="py-2.5 px-3 text-right font-semibold text-emerald-600">${r.net.toFixed(2)}</td>
+                    <td className="py-2.5 px-3 text-center text-slate-600">{Math.round(r.sales_count * ratio)}</td>
+                    <td className="py-2.5 px-3 text-right font-semibold text-slate-900">${(r.gross * ratio).toFixed(2)}</td>
+                    <td className="py-2.5 px-3 text-right font-semibold text-emerald-600">${(r.net * ratio).toFixed(2)}</td>
                   </tr>
                 ))}
               </tbody>
