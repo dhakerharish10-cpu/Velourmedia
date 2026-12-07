@@ -1,11 +1,19 @@
-import { useState } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useStore } from '../lib/store';
+import { supabase } from '../lib/supabase';
 import {
   DollarSign, Package, TrendingUp, Link2, Trash2, Eye, Copy, Check, Crown, Plus,
   Lock, Unlock, Copy as Duplicate, Power, Wallet, type LucideIcon,
 } from 'lucide-react';
 
 type TimeFilter = 'Today' | '7D' | '30D' | 'Lifetime';
+
+interface OverallSale {
+  id: string;
+  date: string;
+  gross: number;
+  net: number;
+}
 
 function MetricCard({ icon: Icon, label, value, accent }: { icon: LucideIcon; label: string; value: string; accent?: boolean }) {
   return (
@@ -23,12 +31,114 @@ function MetricCard({ icon: Icon, label, value, accent }: { icon: LucideIcon; la
 
 export function DashboardHome({ onNavigate }: { onNavigate: (path: string) => void }) {
   const {
-    user, profile, myContent, earnings, deleteContent, togglePrivate, togglePublished, duplicateContent,
+    user, profile, myContent, deleteContent, togglePrivate, togglePublished, duplicateContent,
     addToast, openAuth, openPersonaSwitcher, profiles, getProfileLink, openUpload,
   } = useStore();
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copiedProfile, setCopiedProfile] = useState(false);
   const [timeFilter, setTimeFilter] = useState<TimeFilter>('Lifetime');
+  const [overallSales, setOverallSales] = useState<OverallSale[]>([]);
+  const [overallViews, setOverallViews] = useState(0);
+  const [overallLinks, setOverallLinks] = useState(0);
+
+  const ownerId = user?.id || profile?.id || null;
+
+  const loadOverallStats = useCallback(async () => {
+    if (!ownerId) return;
+
+    const { data: ownedProfiles } = await supabase
+      .from('profiles')
+      .select('id')
+      .or(`id.eq.${ownerId},owner_id.eq.${ownerId}`);
+
+    const creatorIdSet = new Set<string>([ownerId]);
+    if (profile?.id) creatorIdSet.add(profile.id);
+    for (const p of (ownedProfiles || []) as Array<{ id: string }>) {
+      if (p.id) creatorIdSet.add(p.id);
+    }
+    const creatorIds = Array.from(creatorIdSet);
+
+    const [contentRes, purchRes, txRes] = await Promise.all([
+      supabase
+        .from('content')
+        .select('id, views_count, creator_id')
+        .in('creator_id', creatorIds),
+      supabase
+        .from('purchases')
+        .select('id, created_at, amount_paid, net_to_creator, payment_id, status, content:content(id, creator_id)'),
+      supabase
+        .from('transactions')
+        .select('id, created_at, amount, creator_earnings, raw_payload, creator_id')
+        .in('creator_id', creatorIds),
+    ]);
+
+    const contentRows = (contentRes.data || []) as Array<{ id: string; views_count?: number }>;
+    setOverallLinks(contentRows.length);
+    setOverallViews(contentRows.reduce((sum, item) => sum + Number(item.views_count || 0), 0));
+
+    const seen = new Set<string>();
+    const salesList: OverallSale[] = [];
+
+    for (const p of (purchRes.data || []) as Array<Record<string, unknown>>) {
+      const content = p.content as Record<string, unknown> | undefined;
+      const contentCreatorId = content?.creator_id as string | undefined;
+      if (!contentCreatorId || !creatorIdSet.has(contentCreatorId)) continue;
+      if (p.status && p.status !== 'active' && p.status !== 'completed') continue;
+
+      const pid = String(p.id);
+      seen.add(pid);
+      if (p.payment_id) seen.add(String(p.payment_id));
+
+      const gross = Number(p.amount_paid || 0);
+      const storedNet = Number(p.net_to_creator);
+      const net = Number.isFinite(storedNet) && storedNet > 0
+        ? storedNet
+        : Math.round(gross * 0.7 * 100) / 100;
+
+      salesList.push({ id: pid, date: String(p.created_at), gross, net });
+    }
+
+    for (const t of (txRes.data || []) as Array<Record<string, unknown>>) {
+      const tid = String(t.id);
+      const raw = t.raw_payload as Record<string, unknown> | undefined;
+      const rawData = raw?.data as Record<string, unknown> | undefined;
+      const paymentId = rawData?.id ? String(rawData.id) : null;
+      if (seen.has(tid) || (paymentId && seen.has(paymentId))) continue;
+
+      let gross = Number(t.amount || 0);
+      let net = Number(t.creator_earnings || 0);
+      if (gross === 0 || net === 0) {
+        const netAmount = rawData ? Number(rawData.net_amount || 0) : 0;
+        const initialPrice = rawData ? Number(rawData.initial_price || 0) : 0;
+        if (netAmount > 0) gross = netAmount;
+        else if (initialPrice > 0) gross = initialPrice;
+        if (net === 0) net = Math.round(gross * 0.7 * 100) / 100;
+      }
+      if (gross <= 0) continue;
+
+      salesList.push({ id: tid, date: String(t.created_at), gross, net });
+    }
+
+    setOverallSales(salesList);
+  }, [ownerId, profile?.id]);
+
+  useEffect(() => {
+    loadOverallStats();
+  }, [loadOverallStats]);
+
+  useEffect(() => {
+    if (!ownerId) return;
+    const channel = supabase
+      .channel(`dashboard-overall-${ownerId}`)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'purchases' }, () => {
+        loadOverallStats();
+      })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'transactions' }, () => {
+        loadOverallStats();
+      })
+      .subscribe();
+    return () => { supabase.removeChannel(channel); };
+  }, [ownerId, loadOverallStats]);
 
   const handleCopyLink = async (contentId: string) => {
     const link = `${window.location.origin}/#/u/${contentId}`;
@@ -97,23 +207,29 @@ export function DashboardHome({ onNavigate }: { onNavigate: (path: string) => vo
     );
   }
 
-  const grossRevenue = Number(earnings?.content_revenue || 0);
-  const platformFees = Number(earnings?.platform_fees_paid || 0);
-  const netRevenue = grossRevenue - platformFees;
-  const totalSales = earnings?.total_sales ?? 0;
+  const now = Date.now();
+  const filteredSales = overallSales.filter((s) => {
+    if (timeFilter === 'Lifetime') return true;
+    const t = new Date(s.date).getTime();
+    if (timeFilter === 'Today') return now - t <= 24 * 60 * 60 * 1000;
+    if (timeFilter === '7D') return now - t <= 7 * 24 * 60 * 60 * 1000;
+    if (timeFilter === '30D') return now - t <= 30 * 24 * 60 * 60 * 1000;
+    return true;
+  });
+
+  const netRevenue = Math.round(filteredSales.reduce((sum, s) => sum + s.net, 0) * 100) / 100;
+  const totalSales = filteredSales.length;
   const totalPosts = myContent.length;
-  const totalViews = myContent.reduce((sum, item) => sum + (item.views_count || 0), 0);
   const profileLink = profile?.username ? getProfileLink(profile.username) : '';
 
   const timeFilters: TimeFilter[] = ['Today', '7D', '30D', 'Lifetime'];
 
   return (
     <div className="space-y-6">
-      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Dashboard</h1>
-          <p className="text-sm text-slate-500 dark:text-zinc-400 mt-1">Track your earnings, links performance, and activity across all your creator profiles.</p>
+          <p className="text-sm text-slate-500 dark:text-zinc-400 mt-1">Track your overall earnings, sales, views, and links across all your creator profiles.</p>
         </div>
         <button
           onClick={openUpload}
@@ -124,18 +240,16 @@ export function DashboardHome({ onNavigate }: { onNavigate: (path: string) => vo
         </button>
       </div>
 
-      {/* Persona badge */}
       {profiles.length > 1 && (
         <div className="flex items-center gap-2 text-sm">
           <Crown size={14} className="text-indigo-500" />
           <span className="text-slate-500 dark:text-zinc-400">Active persona:</span>
-          <button onClick={openPersonaSwitcher} className="text-indigo-600 hover:text-indigo-500 dark:text-indigo-400 dark:hover:text-indigo-600 dark:text-indigo-300 font-medium">
+          <button onClick={openPersonaSwitcher} className="text-indigo-600 hover:text-indigo-500 dark:text-indigo-400 dark:hover:text-indigo-300 font-medium">
             @{profile?.username} (switch)
           </button>
         </div>
       )}
 
-      {/* Time filter pills */}
       <div className="flex flex-wrap gap-2">
         {timeFilters.map((tf) => (
           <button
@@ -144,7 +258,7 @@ export function DashboardHome({ onNavigate }: { onNavigate: (path: string) => vo
             className={`px-4 py-1.5 rounded-full text-xs font-medium transition-all ${
               timeFilter === tf
                 ? 'bg-indigo-600 text-white'
-                : 'bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:bg-zinc-950 dark:hover:bg-slate-100 dark:bg-zinc-800'
+                : 'bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800'
             }`}
           >
             {tf}
@@ -152,27 +266,26 @@ export function DashboardHome({ onNavigate }: { onNavigate: (path: string) => vo
         ))}
       </div>
 
-      {/* Performance grid */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <MetricCard icon={Wallet} label="NET EARNINGS (70%)" value={`${netRevenue.toFixed(2)}`} accent />
+        <MetricCard icon={Wallet} label="NET EARNINGS (70%)" value={`$${netRevenue.toFixed(2)}`} accent />
         <MetricCard icon={DollarSign} label="SALES" value={totalSales.toString()} />
-        <MetricCard icon={Eye} label="TOTAL VIEWS" value={totalViews.toString()} />
-        <MetricCard icon={Link2} label="TOTAL LINKS" value={totalPosts.toString()} />
+        <MetricCard icon={Eye} label="TOTAL VIEWS" value={overallViews.toString()} />
+        <MetricCard icon={Link2} label="TOTAL LINKS" value={overallLinks.toString()} />
       </div>
 
-      {/* Earnings Over Time chart */}
       <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-6 shadow-sm">
         <h3 className="text-base font-semibold text-slate-900 dark:text-white mb-4">Earnings Over Time</h3>
         <div className="flex flex-col items-center justify-center py-16 text-center">
-          <div className="w-20 h-20 rounded-full bg-slate-50 dark:bg-zinc-950 dark:bg-zinc-800 border border-slate-100 dark:border-zinc-700 flex items-center justify-center mb-4">
+          <div className="w-20 h-20 rounded-full bg-slate-50 dark:bg-zinc-800 border border-slate-100 dark:border-zinc-700 flex items-center justify-center mb-4">
             <TrendingUp size={32} className="text-slate-300 dark:text-zinc-600" />
           </div>
-          <p className="text-sm font-medium text-slate-400 dark:text-zinc-500">No earnings data yet</p>
-          <p className="text-xs text-slate-400 dark:text-zinc-500 mt-1">Your earnings chart will appear here once you make your first sale.</p>
+          <p className="text-sm font-medium text-slate-400 dark:text-zinc-500">
+            {totalSales > 0 ? `${totalSales} sales ($${netRevenue.toFixed(2)} net)` : 'No earnings data yet'}
+          </p>
+          <p className="text-xs text-slate-400 dark:text-zinc-500 mt-1">Overall performance across all creator profiles.</p>
         </div>
       </div>
 
-      {/* Profile link */}
       {profileLink && (
         <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-5 shadow-sm">
           <div className="flex items-center gap-2 mb-3">
@@ -180,21 +293,20 @@ export function DashboardHome({ onNavigate }: { onNavigate: (path: string) => vo
             <h3 className="text-base font-semibold text-slate-900 dark:text-white">Your Profile Link</h3>
           </div>
           <div className="flex flex-col sm:flex-row gap-3">
-            <div className="flex-1 rounded-xl bg-slate-50 dark:bg-zinc-950 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 px-4 py-3 font-mono text-sm text-slate-600 dark:text-zinc-300 truncate">
+            <div className="flex-1 rounded-xl bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 px-4 py-3 font-mono text-sm text-slate-600 dark:text-zinc-300 truncate">
               {profileLink}
             </div>
             <button
               onClick={handleCopyProfileLink}
               className="px-5 py-3 rounded-xl bg-indigo-600 text-white font-semibold text-sm hover:bg-indigo-500 transition-colors flex items-center justify-center gap-2 shrink-0"
             >
-              {copiedProfile ? <Check size={16} className="text-emerald-600 dark:text-emerald-400" /> : <Copy size={16} />}
+              {copiedProfile ? <Check size={16} className="text-emerald-400" /> : <Copy size={16} />}
               {copiedProfile ? 'Copied!' : 'Copy'}
             </button>
           </div>
         </div>
       )}
 
-      {/* Posts section */}
       <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-5 shadow-sm">
         <div className="flex items-center justify-between mb-4">
           <h3 className="text-base font-semibold text-slate-900 dark:text-white">Posts</h3>
@@ -207,7 +319,7 @@ export function DashboardHome({ onNavigate }: { onNavigate: (path: string) => vo
           <div className="flex flex-col items-center justify-center py-12 text-center">
             <Package size={32} className="text-slate-300 dark:text-zinc-600 mb-2" />
             <p className="text-sm text-slate-400 dark:text-zinc-500 mb-3">No posts yet. Create your first paywall post.</p>
-            <button onClick={openUpload} className="text-sm text-indigo-600 hover:text-indigo-500 dark:text-indigo-400 dark:hover:text-indigo-600 dark:text-indigo-300">
+            <button onClick={openUpload} className="text-sm text-indigo-600 hover:text-indigo-500 dark:text-indigo-400">
               Create a new post
             </button>
           </div>
@@ -220,7 +332,7 @@ export function DashboardHome({ onNavigate }: { onNavigate: (path: string) => vo
               return (
                 <div
                   key={item.id}
-                  className="group rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-4 hover:border-slate-300 dark:hover:border-slate-200 dark:border-zinc-700 transition-colors"
+                  className="group rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-4 hover:border-slate-300 dark:hover:border-zinc-700 transition-colors"
                 >
                   <div className="flex items-start gap-3">
                     <div className="relative w-20 h-20 rounded-lg overflow-hidden bg-slate-100 dark:bg-zinc-800 shrink-0">
@@ -254,7 +366,7 @@ export function DashboardHome({ onNavigate }: { onNavigate: (path: string) => vo
                       <p className="text-sm font-medium text-slate-900 dark:text-white truncate">{item.title}</p>
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1">
                         <span className="text-xs text-slate-500 dark:text-zinc-400">
-                          {item.price === 0 ? 'Free' : `${Number(item.price).toFixed(2)}`}
+                          {item.price === 0 ? 'Free' : `$${Number(item.price).toFixed(2)}`}
                         </span>
                         {item.price > 0 && (
                           <span className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">
@@ -272,7 +384,7 @@ export function DashboardHome({ onNavigate }: { onNavigate: (path: string) => vo
                         <span className="text-xs text-slate-400 dark:text-zinc-500 font-mono truncate flex-1">{itemLink}</span>
                         <button
                           onClick={() => handleCopyLink(item.id)}
-                          className="p-1.5 rounded-md text-slate-400 hover:text-indigo-500 hover:bg-indigo-50 dark:text-zinc-500 dark:hover:text-indigo-600 dark:text-indigo-400 dark:hover:bg-indigo-500/10 transition-colors shrink-0"
+                          className="p-1.5 rounded-md text-slate-400 hover:text-indigo-500 hover:bg-indigo-50 dark:text-zinc-500 dark:hover:text-indigo-400 dark:hover:bg-indigo-500/10 transition-colors shrink-0"
                           title="Copy link"
                         >
                           {copiedId === item.id ? <Check size={13} className="text-emerald-500" /> : <Copy size={13} />}
@@ -287,10 +399,10 @@ export function DashboardHome({ onNavigate }: { onNavigate: (path: string) => vo
                     <ActionButton icon={isPrivate ? Unlock : Lock} label={isPrivate ? 'Make Public' : 'Make Private'} onClick={() => handleTogglePrivate(item.id, !isPrivate)} color="slate" />
                     <ActionButton icon={Power} label={isActive ? 'Deactivate' : 'Activate'} onClick={() => handleToggleActive(item.id, !isActive)} color={isActive ? 'amber' : 'emerald'} />
                     <div className="flex-1" />
-                    <button onClick={() => onNavigate(`/u/${item.id}`)} className="p-2 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:text-zinc-500 dark:hover:text-slate-700 dark:text-zinc-300 dark:hover:bg-slate-100 dark:bg-zinc-800 transition-colors" title="View">
+                    <button onClick={() => onNavigate(`/u/${item.id}`)} className="p-2 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:text-zinc-500 dark:hover:text-zinc-300 dark:hover:bg-zinc-800 transition-colors" title="View">
                       <Eye size={15} />
                     </button>
-                    <button onClick={() => handleDelete(item.id)} className="p-2 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:text-zinc-500 dark:hover:text-rose-600 dark:text-rose-400 dark:hover:bg-rose-500/10 transition-colors" title="Delete">
+                    <button onClick={() => handleDelete(item.id)} className="p-2 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:text-zinc-500 dark:hover:text-rose-400 dark:hover:bg-rose-500/10 transition-colors" title="Delete">
                       <Trash2 size={15} />
                     </button>
                   </div>
@@ -311,7 +423,7 @@ function ActionButton({
 }) {
   const colorClasses: Record<string, string> = {
     indigo: 'text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-500/10',
-    slate: 'text-slate-500 hover:bg-slate-100 dark:text-zinc-400 dark:hover:bg-slate-100 dark:bg-zinc-800',
+    slate: 'text-slate-500 hover:bg-slate-100 dark:text-zinc-400 dark:hover:bg-zinc-800',
     amber: 'text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-500/10',
     emerald: 'text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-500/10',
   };
