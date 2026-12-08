@@ -30,7 +30,7 @@ export function TransactionsTab({ purchases: propPurchases }: TransactionsTabPro
       setLoading(true);
 
       const [purchRes, txRes, contentRes, profileRes] = await Promise.all([
-        supabase.from('purchases').select('*, content:content(title, creator:profiles(username))').order('created_at', { ascending: false }),
+        supabase.from('purchases').select('*').order('created_at', { ascending: false }),
         supabase.from('transactions').select('*').order('created_at', { ascending: false }),
         supabase.from('content').select('id, title, creator_id'),
         supabase.from('profiles').select('id, username'),
@@ -40,7 +40,10 @@ export function TransactionsTab({ purchases: propPurchases }: TransactionsTabPro
 
       const contentMap = new Map<string, { title: string; creator_id: string }>();
       (contentRes.data || []).forEach((c: Record<string, unknown>) => {
-        contentMap.set(c.id as string, { title: c.title as string, creator_id: c.creator_id as string });
+        contentMap.set(c.id as string, {
+          title: c.title as string,
+          creator_id: c.creator_id as string,
+        });
       });
 
       const profileMap = new Map<string, string>();
@@ -51,39 +54,47 @@ export function TransactionsTab({ purchases: propPurchases }: TransactionsTabPro
       const merged: MergedTransaction[] = [];
       const seenPaymentIds = new Set<string>();
 
-      // Process purchases first (they have the most complete data)
       for (const p of (purchRes.data || []) as Array<Record<string, unknown>>) {
-        const pid = p.payment_id as string | null;
+        const pid = (p.payment_id as string | null) || null;
         if (pid) seenPaymentIds.add(pid);
-        const content = p.content as Record<string, unknown> | undefined;
-        const creator = content?.creator as Record<string, unknown> | undefined;
+
+        const contentInfo = p.content_id ? contentMap.get(p.content_id as string) : null;
+        const creatorUsername = contentInfo?.creator_id
+          ? profileMap.get(contentInfo.creator_id) || null
+          : null;
+
         const amount = Number(p.amount_paid || 0);
-        const platformFee = Number(p.platform_fee || 0);
+        const platformFee = Number(p.platform_fee || Math.round(amount * 0.3 * 100) / 100);
+        const creatorEarnings = Number(p.net_to_creator || Math.round((amount - platformFee) * 100) / 100);
+
         merged.push({
           id: p.id as string,
           date: p.created_at as string,
-          content_title: (content?.title as string) || null,
-          creator_username: (creator?.username as string) || null,
+          content_title: contentInfo?.title || null,
+          creator_username: creatorUsername,
           buyer_email: (p.buyer_email as string) || null,
           buyer_id: (p.buyer_id as string) || null,
           payment_id: pid,
           amount,
           platform_fee: platformFee,
-          creator_earnings: Number(p.net_to_creator || amount - platformFee),
+          creator_earnings: creatorEarnings,
           source: 'purchases',
         });
       }
 
-      // Then process transactions that aren't already in purchases
       for (const t of (txRes.data || []) as Array<Record<string, unknown>>) {
-        const pid = t.payment_id as string | null;
+        const pid = (t.payment_id as string | null) || null;
         if (pid && seenPaymentIds.has(pid)) continue;
+        if (pid) seenPaymentIds.add(pid);
+
         const contentInfo = t.content_id ? contentMap.get(t.content_id as string) : null;
-        const creatorUsername = t.creator_id ? profileMap.get(t.creator_id as string) : null;
-        const amount = Number(t.amount || 0);
+        const creatorId = (t.creator_id as string) || contentInfo?.creator_id || '';
+        const creatorUsername = creatorId ? profileMap.get(creatorId) || null : null;
+
+        let resolvedAmount = Number(t.amount || 0);
         let platformFee = Number(t.platform_earnings || 0);
         let creatorEarnings = Number(t.creator_earnings || 0);
-        let resolvedAmount = amount;
+
         if (resolvedAmount === 0 || (platformFee === 0 && creatorEarnings === 0)) {
           const raw = t.raw_payload as Record<string, unknown> | undefined;
           const rawData = raw?.data as Record<string, unknown> | undefined;
@@ -94,16 +105,16 @@ export function TransactionsTab({ purchases: propPurchases }: TransactionsTabPro
           if (platformFee === 0) platformFee = Math.round(resolvedAmount * 0.3 * 100) / 100;
           if (creatorEarnings === 0) creatorEarnings = Math.round(resolvedAmount * 0.7 * 100) / 100;
         }
+
+        const raw = t.raw_payload as Record<string, unknown> | undefined;
+        const rawData = raw?.data as Record<string, unknown> | undefined;
+
         merged.push({
           id: t.id as string,
           date: t.created_at as string,
-          content_title: contentInfo?.title || (() => {
-            const raw = t.raw_payload as Record<string, unknown> | undefined;
-            const rawData = raw?.data as Record<string, unknown> | undefined;
-            return (rawData?.title as string) || null;
-          })(),
-          creator_username: creatorUsername || null,
-          buyer_email: null,
+          content_title: contentInfo?.title || (rawData?.title as string) || null,
+          creator_username: creatorUsername,
+          buyer_email: (rawData?.user_email as string) || null,
           buyer_id: (t.buyer_id as string) || null,
           payment_id: pid,
           amount: resolvedAmount,
@@ -113,26 +124,30 @@ export function TransactionsTab({ purchases: propPurchases }: TransactionsTabPro
         });
       }
 
-      // Also include any purchases passed as props that aren't already in the list
       if (propPurchases) {
         for (const p of propPurchases) {
-          const pid = p.payment_id as string | null;
+          const pid = (p.payment_id as string | null) || null;
           if (pid && seenPaymentIds.has(pid)) continue;
-          const content = p.content as Record<string, unknown> | undefined;
-          const creator = content?.creator as Record<string, unknown> | undefined;
+          if (merged.some((m) => m.id === p.id)) continue;
+
+          const contentInfo = p.content_id ? contentMap.get(p.content_id as string) : null;
+          const creatorUsername = contentInfo?.creator_id
+            ? profileMap.get(contentInfo.creator_id) || null
+            : null;
           const amount = Number(p.amount_paid || 0);
-          const platformFee = Number(p.platform_fee || 0);
+          const platformFee = Number(p.platform_fee || Math.round(amount * 0.3 * 100) / 100);
+
           merged.push({
             id: p.id as string,
             date: p.created_at as string,
-            content_title: (content?.title as string) || null,
-            creator_username: (creator?.username as string) || null,
+            content_title: contentInfo?.title || null,
+            creator_username: creatorUsername,
             buyer_email: (p.buyer_email as string) || null,
             buyer_id: (p.buyer_id as string) || null,
             payment_id: pid,
             amount,
             platform_fee: platformFee,
-            creator_earnings: Number(p.net_to_creator || amount - platformFee),
+            creator_earnings: Number(p.net_to_creator || Math.round((amount - platformFee) * 100) / 100),
             source: 'purchases',
           });
         }
@@ -145,7 +160,9 @@ export function TransactionsTab({ purchases: propPurchases }: TransactionsTabPro
       }
     }
     load();
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, [propPurchases]);
 
   const totals = useMemo(() => {
@@ -163,7 +180,6 @@ export function TransactionsTab({ purchases: propPurchases }: TransactionsTabPro
 
   return (
     <div className="space-y-4">
-      {/* Summary cards */}
       <div className="grid grid-cols-3 gap-4">
         <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-4 shadow-sm">
           <DollarSign size={16} className="text-slate-500 dark:text-zinc-400 mb-2" />
@@ -173,7 +189,7 @@ export function TransactionsTab({ purchases: propPurchases }: TransactionsTabPro
         <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-4 shadow-sm">
           <TrendingUp size={16} className="text-indigo-600 dark:text-indigo-400 mb-2" />
           <p className="text-2xl font-bold text-indigo-600 dark:text-indigo-400">{fmt(totals.platform)}</p>
-          <p className="text-xs text-slate-400 dark:text-zinc-500">Platform Fee (30%)</p>
+          <p className="text-xs text-slate-400 dark:text-zinc-500">Platform Fee</p>
         </div>
         <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-4 shadow-sm">
           <Users size={16} className="text-emerald-600 dark:text-emerald-400 mb-2" />
@@ -182,7 +198,6 @@ export function TransactionsTab({ purchases: propPurchases }: TransactionsTabPro
         </div>
       </div>
 
-      {/* Transaction table */}
       <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-5 shadow-sm">
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-2">
