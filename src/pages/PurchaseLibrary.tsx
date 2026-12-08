@@ -36,7 +36,10 @@ export function PurchaseLibrary({ onNavigate }: PurchaseLibraryProps) {
       <AuthModal />
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6">
-        <button onClick={() => onNavigate('')} className="flex items-center gap-1.5 text-sm text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:text-white mb-6">
+        <button
+          onClick={() => onNavigate('')}
+          className="flex items-center gap-1.5 text-sm text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white mb-6"
+        >
           <ArrowLeft size={16} /> Back to Discover
         </button>
 
@@ -59,7 +62,7 @@ export function PurchaseLibrary({ onNavigate }: PurchaseLibraryProps) {
               return (
                 <div
                   key={purchase.id}
-                  className="group relative rounded-xl overflow-hidden bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 hover:border-slate-200 dark:border-zinc-700 transition-all"
+                  className="group relative rounded-xl overflow-hidden bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 hover:border-slate-300 dark:hover:border-zinc-700 transition-all"
                 >
                   <button onClick={() => onNavigate(`/u/${content.id}`)} className="block w-full text-left">
                     <div className="aspect-square overflow-hidden bg-black/40">
@@ -95,7 +98,7 @@ export function PurchaseLibrary({ onNavigate }: PurchaseLibraryProps) {
                     <a
                       href={content.media_url}
                       download
-                      className="absolute top-2 right-2 p-1.5 rounded-lg bg-black/60 text-slate-900 dark:text-white opacity-0 group-hover:opacity-100 hover:bg-black/80 transition-all"
+                      className="absolute top-2 right-2 p-1.5 rounded-lg bg-black/60 text-white opacity-0 group-hover:opacity-100 hover:bg-black/80 transition-all"
                       title="Download"
                     >
                       <Download size={14} />
@@ -110,3 +113,5 @@ export function PurchaseLibrary({ onNavigate }: PurchaseLibraryProps) {
     </div>
   );
 }
+
+export default PurchaseLibrary;
