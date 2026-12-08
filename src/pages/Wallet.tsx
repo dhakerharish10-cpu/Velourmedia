@@ -30,7 +30,7 @@ class WithdrawErrorBoundary extends Component<{ children: ReactNode }, { error: 
     if (this.state.error) {
       return (
         <div className="rounded-xl border border-amber-200 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 p-4 text-sm text-amber-700 dark:text-amber-300">
-          The secure withdraw form could not be loaded. Use the secure Whop page below to manage your payout method — your balance is unaffected.
+          The secure withdraw form could not be loaded. <br /> Error: {this.state.error.message}
         </div>
       );
     }
