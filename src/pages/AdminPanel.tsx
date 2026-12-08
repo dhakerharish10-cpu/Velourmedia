@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useStore } from '../lib/store';
 import { supabase } from '../lib/supabase';
 import { Navbar } from '../components/Navbar';
@@ -25,6 +25,7 @@ interface AdminStats {
 }
 
 type Tab = 'overview' | 'kyc' | 'payouts' | 'creators' | 'content' | 'dmca' | 'transactions' | 'security' | 'sales';
+type CreatorFilter = 'creators' | 'buyers' | 'all';
 
 interface AdminPanelProps {
   onNavigate: (path: string) => void;
@@ -41,6 +42,7 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
   const [bankDetailsMap, setBankDetailsMap] = useState<Record<string, BankDetails>>({});
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<Tab>('overview');
+  const [creatorFilter, setCreatorFilter] = useState<CreatorFilter>('creators');
   const [feeInput, setFeeInput] = useState(String(platformSettings?.platform_fee_percent ?? 30));
   const [savingFee, setSavingFee] = useState(false);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
@@ -51,23 +53,111 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
   }, [platformSettings]);
 
   const loadData = useCallback(async () => {
-    const [p, c, pu, pa, bd, cr] = await Promise.all([
+    const [pRes, cRes, puRes, txRes, paRes, bdRes, crRes] = await Promise.all([
       supabase.from('profiles').select('*').order('created_at', { ascending: false }),
-      supabase.from('content').select('*, creator:profiles(*)').order('created_at', { ascending: false }),
-      supabase.from('purchases').select('*, content:content(*, creator:profiles(*))').order('created_at', { ascending: false }),
-      supabase.from('payouts').select('*, profile:profiles(*)').order('requested_at', { ascending: false }),
+      supabase.from('content').select('*').order('created_at', { ascending: false }),
+      supabase.from('purchases').select('*').order('created_at', { ascending: false }),
+      supabase.from('transactions').select('*').order('created_at', { ascending: false }),
+      supabase.from('payouts').select('*').order('requested_at', { ascending: false }),
       supabase.from('bank_details').select('*'),
-      supabase.from('content_reports').select('*, content:content(*)').order('created_at', { ascending: false }),
+      supabase.from('content_reports').select('*').order('created_at', { ascending: false }),
     ]);
 
-    setProfiles((p.data || []) as Profile[]);
-    setAllContent((c.data || []) as Content[]);
-    setAllPurchases((pu.data || []) as Purchase[]);
-    setPayouts((pa.data || []) as unknown as (Payout & { profile?: Profile })[]);
+    const rawProfiles = (pRes.data || []) as Profile[];
+    const profileMap = new Map<string, Profile>();
+    rawProfiles.forEach((pr) => profileMap.set(pr.id, pr));
+
+    const rawContent = ((cRes.data || []) as Content[]).map((c) => ({
+      ...c,
+      creator: profileMap.get(c.creator_id),
+    }));
+    const contentMap = new Map<string, Content>();
+    rawContent.forEach((c) => contentMap.set(c.id, c));
+
+    const rawPurchases = ((puRes.data || []) as Purchase[]).map((pu) => ({
+      ...pu,
+      content: pu.content_id ? contentMap.get(pu.content_id) : undefined,
+    }));
+
+    const rawPayouts = ((paRes.data || []) as Payout[]).map((pa) => ({
+      ...pa,
+      profile: profileMap.get(pa.profile_id),
+    }));
+
+    const rawReports = ((crRes.data || []) as ContentReport[]).map((r) => ({
+      ...r,
+      content: r.content_id ? contentMap.get(r.content_id) : undefined,
+    }));
+
     const bdMap: Record<string, BankDetails> = {};
-    (bd.data || []).forEach((b: BankDetails) => { bdMap[b.profile_id] = b; });
+    ((bdRes.data || []) as BankDetails[]).forEach((b) => {
+      bdMap[b.profile_id] = b;
+    });
+
+    setProfiles(rawProfiles);
+    setAllContent(rawContent);
+    setAllPurchases(rawPurchases);
+    setPayouts(rawPayouts);
     setBankDetailsMap(bdMap);
-    setReports((cr.data || []) as ContentReport[]);
+    setReports(rawReports);
+
+    // Compute accurate Overview stats from merged purchases + transactions
+    const seenPaymentIds = new Set<string>();
+    let grossVolume = 0;
+    let platformProfit = 0;
+    let creatorNet = 0;
+
+    for (const pu of rawPurchases) {
+      const pid = (pu as unknown as Record<string, unknown>).payment_id as string | undefined;
+      if (pid) seenPaymentIds.add(pid);
+      const amt = Number(pu.amount_paid || 0);
+      const pFee = Number(pu.platform_fee || Math.round(amt * 0.3 * 100) / 100);
+      const cNet = Number(pu.net_to_creator || Math.round((amt - pFee) * 100) / 100);
+      grossVolume += amt;
+      platformProfit += pFee;
+      creatorNet += cNet;
+    }
+
+    for (const t of (txRes.data || []) as Array<Record<string, unknown>>) {
+      const pid = t.payment_id as string | undefined;
+      if (pid && seenPaymentIds.has(pid)) continue;
+      let amt = Number(t.amount || 0);
+      let cEarn = Number(t.creator_earnings || 0);
+      let pEarn = Number(t.platform_earnings || 0);
+      if (amt === 0 || (cEarn === 0 && pEarn === 0)) {
+        const raw = t.raw_payload as Record<string, unknown> | undefined;
+        const rawData = raw?.data as Record<string, unknown> | undefined;
+        const netAmount = rawData ? Number(rawData.net_amount || 0) : 0;
+        const initialPrice = rawData ? Number(rawData.initial_price || 0) : 0;
+        if (netAmount > 0) amt = netAmount;
+        else if (initialPrice > 0) amt = initialPrice;
+        if (cEarn === 0) cEarn = Math.round(amt * 0.7 * 100) / 100;
+        if (pEarn === 0) pEarn = Math.round(amt * 0.3 * 100) / 100;
+      }
+      grossVolume += amt;
+      platformProfit += pEarn;
+      creatorNet += cEarn;
+    }
+
+    const creatorIdsWithPosts = new Set(rawContent.map((c) => c.creator_id));
+    const activeCreators = rawProfiles.filter(
+      (pr) =>
+        !pr.is_suspended &&
+        (creatorIdsWithPosts.has(pr.id) || pr.kyc_status === 'approved' || pr.kyc_status === 'pending'),
+    ).length;
+    const pendingKyc = rawProfiles.filter((pr) => pr.kyc_status === 'pending').length;
+    const pendingPayoutsCount = rawPayouts.filter(
+      (pa) => pa.status === 'pending' || pa.status === 'processing',
+    ).length;
+
+    setStats({
+      total_gross_volume: grossVolume,
+      total_platform_profit: platformProfit,
+      total_creator_net: creatorNet,
+      active_creators_count: activeCreators,
+      pending_kyc_count: pendingKyc,
+      pending_payouts_count: pendingPayoutsCount,
+    });
   }, []);
 
   const hasAdminAccess = !!profile?.is_admin || isAdminEmail;
@@ -78,30 +168,30 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
     (async () => {
       setLoading(true);
       await loadData();
-      await reloadStats();
       if (!active) return;
       setLoading(false);
     })();
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, [hasAdminAccess, loadData]);
 
-  // Realtime subscription: live-update stats when a new transaction is inserted
   useEffect(() => {
     if (!hasAdminAccess) return;
     const channel = supabase
       .channel('admin-transactions-realtime')
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'transactions' }, () => {
-        reloadStats();
         loadData();
       })
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'transactions' }, () => {
-        reloadStats();
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'purchases' }, () => {
+        loadData();
       })
       .subscribe();
-    return () => { supabase.removeChannel(channel); };
-  }, [hasAdminAccess]);
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [hasAdminAccess, loadData]);
 
-  // Auto-sync Whop payments on first admin page mount
   const [autoSynced, setAutoSynced] = useState(false);
   useEffect(() => {
     if (!hasAdminAccess || autoSynced) return;
@@ -113,10 +203,9 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
         if (result.synced > 0) {
           addToast(`Auto-synced ${result.synced} payment(s) from Whop.`, 'success');
           await loadData();
-          await reloadStats();
         }
       } catch {
-        // Silent failure on auto-sync — manual button still available
+        // Silent failure on auto-sync
       } finally {
         setSyncing(false);
       }
@@ -135,7 +224,6 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
         'success',
       );
       await loadData();
-      await reloadStats();
     } catch (err) {
       addToast(err instanceof Error ? err.message : 'Failed to sync Whop payments.', 'error');
     } finally {
@@ -143,61 +231,30 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
     }
   };
 
-  const reloadStats = async () => {
-    // Query transactions table directly — use creator_earnings/platform_earnings columns when available
-    const [txRes, profRes, payoutRes] = await Promise.all([
-      supabase.from('transactions').select('amount, raw_payload, status, creator_earnings, platform_earnings'),
-      supabase.from('profiles').select('is_primary, is_suspended, kyc_status'),
-      supabase.from('payouts').select('status'),
-    ]);
-
-    const txRows = (txRes.data || []) as Array<Record<string, unknown>>;
-    let grossVolume = 0;
-    let platformProfit = 0;
-    let creatorNet = 0;
-    for (const t of txRows) {
-      let amt = Number(t.amount || 0);
-      let cEarn = Number(t.creator_earnings || 0);
-      let pEarn = Number(t.platform_earnings || 0);
-      if (amt === 0 || (cEarn === 0 && pEarn === 0)) {
-        const raw = t.raw_payload as Record<string, unknown> | undefined;
-        const rawData = raw?.data as Record<string, unknown> | undefined;
-        const initialPrice = rawData ? Number(rawData.initial_price || 0) : 0;
-        const netAmount = rawData ? Number(rawData.net_amount || 0) : 0;
-        if (netAmount > 0) amt = netAmount;
-        else if (initialPrice > 0) amt = initialPrice;
-        if (cEarn === 0) cEarn = Math.round(amt * 0.7 * 100) / 100;
-        if (pEarn === 0) pEarn = Math.round(amt * 0.3 * 100) / 100;
-      }
-      grossVolume += amt;
-      platformProfit += pEarn;
-      creatorNet += cEarn;
-    }
-
-    const profRows = (profRes.data || []) as Array<Record<string, unknown>>;
-    const activeCreators = profRows.filter((p) => p.is_primary === true && p.is_suspended === false).length;
-    const pendingKyc = profRows.filter((p) => p.kyc_status === 'pending').length;
-
-    const payoutRows = (payoutRes.data || []) as Array<Record<string, unknown>>;
-    const pendingPayouts = payoutRows.filter((p) => p.status === 'pending' || p.status === 'processing').length;
-
-    setStats({
-      total_gross_volume: grossVolume,
-      total_platform_profit: platformProfit,
-      total_creator_net: creatorNet,
-      active_creators_count: activeCreators,
-      pending_kyc_count: pendingKyc,
-      pending_payouts_count: pendingPayouts,
-    });
-  };
-
-  // Redirect non-admins to dashboard with access denied message
   useEffect(() => {
     if (user && profile && !hasAdminAccess) {
       addToast('Access denied. Admin privileges required.', 'error');
       onNavigate('dashboard');
     }
   }, [user, profile, hasAdminAccess, addToast, onNavigate]);
+
+  // Separate actual creators from buyer-only profiles
+  const creatorIdsSet = useMemo(() => {
+    const ids = new Set<string>();
+    allContent.forEach((c) => {
+      if (c.creator_id) ids.add(c.creator_id);
+    });
+    profiles.forEach((p) => {
+      if (p.kyc_status === 'approved' || p.kyc_status === 'pending') ids.add(p.id);
+    });
+    return ids;
+  }, [allContent, profiles]);
+
+  const filteredProfiles = useMemo(() => {
+    if (creatorFilter === 'creators') return profiles.filter((p) => creatorIdsSet.has(p.id));
+    if (creatorFilter === 'buyers') return profiles.filter((p) => !creatorIdsSet.has(p.id));
+    return profiles;
+  }, [profiles, creatorFilter, creatorIdsSet]);
 
   if (!user || !hasAdminAccess) {
     return (
@@ -207,7 +264,7 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
           <Shield size={32} className="mx-auto text-slate-400 dark:text-zinc-600 mb-3" />
           <h2 className="text-xl font-bold text-slate-900 dark:text-white mb-2">Admin Access Required</h2>
           <p className="text-sm text-slate-500 dark:text-zinc-400">
-            {user ? 'Redirecting to dashboard...' : 'You don\'t have permission to view this page.'}
+            {user ? 'Redirecting to dashboard...' : "You don't have permission to view this page."}
           </p>
           <button onClick={() => onNavigate(user ? 'dashboard' : '')} className="mt-4 text-sm text-indigo-600 dark:text-indigo-400 hover:underline">
             {user ? 'Go to Dashboard' : 'Back to Discover'}
@@ -240,7 +297,6 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
     }
     addToast(`KYC ${status} for creator.`, 'success');
     await loadData();
-    await reloadStats();
   };
 
   const handlePayoutPaid = async (payoutId: string) => {
@@ -253,7 +309,6 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
     }
     addToast('Payout marked as paid. Creator notified.', 'success');
     await loadData();
-    await reloadStats();
   };
 
   const handleSuspend = async (profileId: string, suspend: boolean) => {
@@ -266,7 +321,6 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
     }
     addToast(`Account ${suspend ? 'suspended' : 'activated'}.`, 'success');
     await loadData();
-    await reloadStats();
   };
 
   const handleTogglePublish = async (contentId: string, publish: boolean) => {
@@ -330,7 +384,6 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
           Admin Panel
         </h1>
 
-        {/* Tabs */}
         <div className="flex flex-wrap gap-2 mb-6">
           {tabs.map((tab) => (
             <button
@@ -364,7 +417,6 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
             {/* ============ OVERVIEW ============ */}
             {activeTab === 'overview' && (
               <div className="space-y-6">
-                {/* Sync bar */}
                 <div className="flex items-center justify-between rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-4 shadow-sm">
                   <div>
                     <h3 className="text-sm font-semibold text-slate-900 dark:text-white">Whop Payment Sync</h3>
@@ -380,17 +432,15 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
                   </button>
                 </div>
 
-                {/* Stats grid */}
                 <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
-                  <StatCard icon={DollarSign} label="Gross Volume" value={`${Number(stats?.total_gross_volume || 0).toFixed(2)}`} />
-                  <StatCard icon={Wallet} label="Platform Fee (30%)" value={`${Number(stats?.total_platform_profit || 0).toFixed(2)}`} accent />
-                  <StatCard icon={Users} label="Creator Net (70%)" value={`${Number(stats?.total_creator_net || 0).toFixed(2)}`} />
+                  <StatCard icon={DollarSign} label="Gross Volume" value={`$${Number(stats?.total_gross_volume || 0).toFixed(2)}`} />
+                  <StatCard icon={Wallet} label="Platform Fee" value={`$${Number(stats?.total_platform_profit || 0).toFixed(2)}`} accent />
+                  <StatCard icon={Users} label="Creator Net" value={`$${Number(stats?.total_creator_net || 0).toFixed(2)}`} />
                   <StatCard icon={Users} label="Active Creators" value={String(stats?.active_creators_count || 0)} />
                   <StatCard icon={FileCheck} label="Pending KYC" value={String(stats?.pending_kyc_count || 0)} />
                   <StatCard icon={Clock} label="Pending Payouts" value={String(stats?.pending_payouts_count || 0)} />
                 </div>
 
-                {/* Platform Fee Config */}
                 <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-5 shadow-sm">
                   <div className="flex items-center gap-2 mb-4">
                     <Percent size={18} className="text-indigo-600 dark:text-indigo-400" />
@@ -429,10 +479,8 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
                   )}
                 </div>
 
-                {/* Creator Performance */}
                 <CreatorPerformanceTable purchases={allPurchases} profiles={profiles} allContent={allContent} />
 
-                {/* Recent Sales Log */}
                 <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-5 shadow-sm">
                   <h3 className="text-base font-semibold text-slate-900 dark:text-white mb-4">
                     Recent Sales Log
@@ -606,7 +654,7 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
                               </td>
                               <td className="py-3 px-3">
                                 <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-zinc-300">
-                                  {method === 'crypto' ? <Bitcoin size={13} /> : method === 'upi' ? <Banknote size={13} /> : <Banknote size={13} />}
+                                  {method === 'crypto' ? <Bitcoin size={13} /> : <Banknote size={13} />}
                                   <span className="capitalize">{method}</span>
                                   {method === 'crypto' && creator?.crypto_wallet_address && (
                                     <span className="font-mono text-slate-400 dark:text-zinc-500">{maskValue(creator.crypto_wallet_address, 6)}</span>
@@ -646,12 +694,36 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
             {/* ============ CREATORS ============ */}
             {activeTab === 'creators' && (
               <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-5 shadow-sm">
-                <h3 className="text-base font-semibold text-slate-900 dark:text-white mb-4">All Creators</h3>
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                  <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                    {creatorFilter === 'creators' ? 'Creators' : creatorFilter === 'buyers' ? 'Buyers / Other Users' : 'All Users'}
+                    <span className="ml-2 text-xs font-normal text-slate-400 dark:text-zinc-500">({filteredProfiles.length})</span>
+                  </h3>
+                  <div className="flex gap-1.5">
+                    {([
+                      { id: 'creators', label: 'Creators Only' },
+                      { id: 'buyers', label: 'Buyers / Other' },
+                      { id: 'all', label: 'All' },
+                    ] as const).map((f) => (
+                      <button
+                        key={f.id}
+                        onClick={() => setCreatorFilter(f.id)}
+                        className={`px-3 py-1 rounded-full text-xs font-medium transition-colors ${
+                          creatorFilter === f.id
+                            ? 'bg-indigo-600 text-white'
+                            : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead>
                       <tr className="border-b border-slate-200 dark:border-zinc-800 text-left">
-                        <th className="py-3 px-3 font-medium text-slate-500 dark:text-zinc-400">Creator</th>
+                        <th className="py-3 px-3 font-medium text-slate-500 dark:text-zinc-400">User</th>
                         <th className="py-3 px-3 font-medium text-slate-500 dark:text-zinc-400">Joined</th>
                         <th className="py-3 px-3 font-medium text-slate-500 dark:text-zinc-400">KYC</th>
                         <th className="py-3 px-3 font-medium text-slate-500 dark:text-zinc-400">Status</th>
@@ -659,7 +731,7 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
                       </tr>
                     </thead>
                     <tbody>
-                      {profiles.map((p) => (
+                      {filteredProfiles.map((p) => (
                         <tr key={p.id} className="border-b border-slate-100 dark:border-zinc-800/50 hover:bg-slate-50 dark:hover:bg-zinc-800/30">
                           <td className="py-3 px-3">
                             <div className="flex items-center gap-2">
@@ -711,57 +783,64 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
             {/* ============ CONTENT ============ */}
             {activeTab === 'content' && (
               <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-5 shadow-sm">
-                <h3 className="text-base font-semibold text-slate-900 dark:text-white mb-4">Content Moderation</h3>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="border-b border-slate-200 dark:border-zinc-800 text-left">
-                        <th className="py-3 px-3 font-medium text-slate-500 dark:text-zinc-400">Content</th>
-                        <th className="py-3 px-3 font-medium text-slate-500 dark:text-zinc-400">Creator</th>
-                        <th className="py-3 px-3 font-medium text-slate-500 dark:text-zinc-400">Price</th>
-                        <th className="py-3 px-3 font-medium text-slate-500 dark:text-zinc-400">Status</th>
-                        <th className="py-3 px-3 font-medium text-slate-500 dark:text-zinc-400 text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {allContent.map((c) => (
-                        <tr key={c.id} className="border-b border-slate-100 dark:border-zinc-800/50 hover:bg-slate-50 dark:hover:bg-zinc-800/30">
-                          <td className="py-3 px-3">
-                            <p className="font-medium text-slate-900 dark:text-white truncate max-w-[200px]">{c.title}</p>
-                            <p className="text-xs text-slate-400 dark:text-zinc-500 capitalize">{c.media_type}</p>
-                          </td>
-                          <td className="py-3 px-3 text-slate-600 dark:text-zinc-300">@{c.creator?.username || 'Unknown'}</td>
-                          <td className="py-3 px-3 text-slate-600 dark:text-zinc-300">${Number(c.price).toFixed(2)}</td>
-                          <td className="py-3 px-3">
-                            {c.is_published ? (
-                              <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400">Published</span>
-                            ) : (
-                              <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 dark:bg-zinc-800 dark:text-zinc-400">Hidden</span>
-                            )}
-                          </td>
-                          <td className="py-3 px-3 text-right">
-                            <div className="flex items-center justify-end gap-2">
-                              <button
-                                onClick={() => handleTogglePublish(c.id, !c.is_published)}
-                                disabled={actionLoading === `content-${c.id}`}
-                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-zinc-800/50 text-slate-600 dark:text-zinc-300 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-zinc-800 border border-slate-200 dark:border-zinc-700 transition-colors disabled:opacity-50"
-                              >
-                                {c.is_published ? <><EyeOff size={13} /> Hide</> : <><Eye size={13} /> Show</>}
-                              </button>
-                              <button
-                                onClick={() => handleDeleteContent(c.id)}
-                                disabled={actionLoading === `del-${c.id}`}
-                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-500/10 text-rose-600 dark:text-rose-400 text-xs font-semibold hover:bg-rose-100 dark:hover:bg-rose-500/20 transition-colors disabled:opacity-50"
-                              >
-                                <Trash2 size={13} /> Delete
-                              </button>
-                            </div>
-                          </td>
+                <h3 className="text-base font-semibold text-slate-900 dark:text-white mb-4">
+                  Content Moderation
+                  <span className="ml-2 text-xs font-normal text-slate-400 dark:text-zinc-500">({allContent.length} posts)</span>
+                </h3>
+                {allContent.length === 0 ? (
+                  <p className="text-sm text-slate-400 dark:text-zinc-500 py-8 text-center">No content found.</p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="border-b border-slate-200 dark:border-zinc-800 text-left">
+                          <th className="py-3 px-3 font-medium text-slate-500 dark:text-zinc-400">Content</th>
+                          <th className="py-3 px-3 font-medium text-slate-500 dark:text-zinc-400">Creator</th>
+                          <th className="py-3 px-3 font-medium text-slate-500 dark:text-zinc-400">Price</th>
+                          <th className="py-3 px-3 font-medium text-slate-500 dark:text-zinc-400">Status</th>
+                          <th className="py-3 px-3 font-medium text-slate-500 dark:text-zinc-400 text-right">Actions</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody>
+                        {allContent.map((c) => (
+                          <tr key={c.id} className="border-b border-slate-100 dark:border-zinc-800/50 hover:bg-slate-50 dark:hover:bg-zinc-800/30">
+                            <td className="py-3 px-3">
+                              <p className="font-medium text-slate-900 dark:text-white truncate max-w-[200px]">{c.title}</p>
+                              <p className="text-xs text-slate-400 dark:text-zinc-500 capitalize">{c.media_type}</p>
+                            </td>
+                            <td className="py-3 px-3 text-slate-600 dark:text-zinc-300">@{c.creator?.username || 'Unknown'}</td>
+                            <td className="py-3 px-3 text-slate-600 dark:text-zinc-300">${Number(c.price).toFixed(2)}</td>
+                            <td className="py-3 px-3">
+                              {c.is_published ? (
+                                <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400">Published</span>
+                              ) : (
+                                <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 dark:bg-zinc-800 dark:text-zinc-400">Hidden</span>
+                              )}
+                            </td>
+                            <td className="py-3 px-3 text-right">
+                              <div className="flex items-center justify-end gap-2">
+                                <button
+                                  onClick={() => handleTogglePublish(c.id, !c.is_published)}
+                                  disabled={actionLoading === `content-${c.id}`}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-zinc-800/50 text-slate-600 dark:text-zinc-300 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-zinc-800 border border-slate-200 dark:border-zinc-700 transition-colors disabled:opacity-50"
+                                >
+                                  {c.is_published ? <><EyeOff size={13} /> Hide</> : <><Eye size={13} /> Show</>}
+                                </button>
+                                <button
+                                  onClick={() => handleDeleteContent(c.id)}
+                                  disabled={actionLoading === `del-${c.id}`}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-500/10 text-rose-600 dark:text-rose-400 text-xs font-semibold hover:bg-rose-100 dark:hover:bg-rose-500/20 transition-colors disabled:opacity-50"
+                                >
+                                  <Trash2 size={13} /> Delete
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             )}
 
@@ -830,43 +909,32 @@ function CreatorPerformanceTable({
   profiles: Profile[];
   allContent: Content[];
 }) {
-  const [txRows, setTxRows] = useState<Array<{ creator_id: string; amount: number }>>([]);
-
-  useEffect(() => {
-    let active = true;
-    (async () => {
-      const { data } = await supabase.from('transactions').select('creator_id, amount, raw_payload, creator_earnings, platform_earnings');
-      if (!active || !data) return;
-      const rows = (data as Array<Record<string, unknown>>).map((t) => {
-        let amt = Number(t.amount || 0);
-        let cEarn = Number(t.creator_earnings || 0);
-        if (amt === 0 || cEarn === 0) {
-          const raw = t.raw_payload as Record<string, unknown> | undefined;
-          const rawData = raw?.data as Record<string, unknown> | undefined;
-          const netAmount = rawData ? Number(rawData.net_amount || 0) : 0;
-          const initialPrice = rawData ? Number(rawData.initial_price || 0) : 0;
-          if (netAmount > 0) amt = netAmount;
-          else if (initialPrice > 0) amt = initialPrice;
-          if (cEarn === 0) cEarn = Math.round(amt * 0.7 * 100) / 100;
-        }
-        return { creator_id: t.creator_id as string, amount: amt, creator_earnings: cEarn };
-      }).filter((r) => r.creator_id && r.amount > 0);
-      if (active) setTxRows(rows);
-    })();
-    return () => { active = false; };
-  }, [purchases]);
-
-  const rows = profiles.map((prof) => {
-    const creatorContent = allContent.filter((c) => c.creator_id === prof.id);
-    const creatorPurchases = purchases.filter((p) => p.content?.creator?.id === prof.id || creatorContent.some((c) => c.id === p.content_id));
-    const purchaseGross = creatorPurchases.reduce((s, p) => s + Number(p.amount_paid), 0);
-    const txGross = txRows.filter((t) => t.creator_id === prof.id).reduce((s, t) => s + t.amount, 0);
-    const txCreatorEarnings = txRows.filter((t) => t.creator_id === prof.id).reduce((s, t) => s + ((t as Record<string, unknown>).creator_earnings as number || t.amount * 0.7), 0);
-    const gross = purchaseGross + txGross;
-    const platformShare = Math.round(gross * 0.3 * 100) / 100;
-    const creatorPayout = Math.round((purchaseGross > 0 ? creatorPurchases.reduce((s, p) => s + Number(p.net_to_creator || 0), 0) : 0) + txCreatorEarnings);
-    return { prof, posts: creatorContent.length, sales: creatorPurchases.length + txRows.filter((t) => t.creator_id === prof.id).length, gross, platformShare, creatorPayout };
-  }).filter((r) => r.posts > 0 || r.sales > 0).sort((a, b) => b.gross - a.gross);
+  const rows = profiles
+    .map((prof) => {
+      const creatorContent = allContent.filter((c) => c.creator_id === prof.id);
+      const creatorPurchases = purchases.filter(
+        (p) => p.content?.creator_id === prof.id || creatorContent.some((c) => c.id === p.content_id),
+      );
+      const gross = creatorPurchases.reduce((s, p) => s + Number(p.amount_paid || 0), 0);
+      const platformShare = creatorPurchases.reduce(
+        (s, p) => s + Number(p.platform_fee || Math.round(Number(p.amount_paid || 0) * 0.3 * 100) / 100),
+        0,
+      );
+      const creatorPayout = creatorPurchases.reduce(
+        (s, p) => s + Number(p.net_to_creator || Math.round(Number(p.amount_paid || 0) * 0.7 * 100) / 100),
+        0,
+      );
+      return {
+        prof,
+        posts: creatorContent.length,
+        sales: creatorPurchases.length,
+        gross,
+        platformShare,
+        creatorPayout,
+      };
+    })
+    .filter((r) => r.posts > 0 || r.sales > 0)
+    .sort((a, b) => b.gross - a.gross);
 
   if (rows.length === 0) return null;
 
@@ -881,7 +949,7 @@ function CreatorPerformanceTable({
               <th className="py-2 px-3 text-xs font-medium text-slate-400 dark:text-zinc-500 text-center">Posts</th>
               <th className="py-2 px-3 text-xs font-medium text-slate-400 dark:text-zinc-500 text-center">Sales</th>
               <th className="py-2 px-3 text-xs font-medium text-slate-400 dark:text-zinc-500 text-right">Gross Revenue</th>
-              <th className="py-2 px-3 text-xs font-medium text-slate-400 dark:text-zinc-500 text-right">Platform (30%)</th>
+              <th className="py-2 px-3 text-xs font-medium text-slate-400 dark:text-zinc-500 text-right">Platform Fee</th>
               <th className="py-2 px-3 text-xs font-medium text-slate-400 dark:text-zinc-500 text-right">Creator Payout</th>
             </tr>
           </thead>
