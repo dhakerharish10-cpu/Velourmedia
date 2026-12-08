@@ -76,6 +76,32 @@ export function WalletPage() {
 
   const ownerId = user?.id || profile?.id || null;
 
+  const loadWhopWallet = useCallback(async () => {
+    if (!ownerId) return;
+    setLoadingWhop(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('whop-wallet', {
+        body: { action: 'balance' },
+      });
+      if (error || data?.error) {
+        setWhopWallet({ connected: false, available: 0, pending: 0, reserve: 0, total: 0 });
+      } else {
+        setWhopWallet({
+          connected: Boolean(data?.connected),
+          whop_company_id: data?.whop_company_id,
+          available: Number(data?.available ?? 0),
+          pending: Number(data?.pending ?? 0),
+          reserve: Number(data?.reserve ?? 0),
+          total: Number(data?.total ?? 0),
+        });
+      }
+    } catch {
+      setWhopWallet({ connected: false, available: 0, pending: 0, reserve: 0, total: 0 });
+    } finally {
+      setLoadingWhop(false);
+    }
+  }, [ownerId]);
+
   const fetchWhopToken = useCallback(async (): Promise<string> => {
     const { data, error } = await supabase.functions.invoke('whop-wallet', {
       body: { action: 'embed_token' },
@@ -83,7 +109,6 @@ export function WalletPage() {
     if (error) {
       throw new Error(error.message || 'Whop session request failed');
     }
-    // Validate the shape before trusting it
     const token = typeof data?.token === 'string' ? data.token : '';
     if (!token || token.length < 20) {
       throw new Error(data?.error || 'Whop session token was missing or invalid');
@@ -102,7 +127,6 @@ export function WalletPage() {
       setWhopToken(token);
       setShowWithdrawModal(true);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to start a Whop session';
       console.error('[wallet] Whop embed session could not be created:', err);
       setSessionError(
         'We could not start the secure withdraw form right now. Please try again, or use the secure Whop page below to withdraw.'
@@ -132,32 +156,6 @@ export function WalletPage() {
       return null;
     }
   }, [whopToken, whopWallet?.whop_company_id]);
-
-  const loadWhopWallet = useCallback(async () => {
-    if (!ownerId) return;
-    setLoadingWhop(true);
-    try {
-      const { data, error } = await supabase.functions.invoke('whop-wallet', {
-        body: { action: 'balance' },
-      });
-      if (error || data?.error) {
-        setWhopWallet({ connected: false, available: 0, pending: 0, reserve: 0, total: 0 });
-      } else {
-        setWhopWallet({
-          connected: Boolean(data?.connected),
-          whop_company_id: data?.whop_company_id,
-          available: Number(data?.available ?? 0),
-          pending: Number(data?.pending ?? 0),
-          reserve: Number(data?.reserve ?? 0),
-          total: Number(data?.total ?? 0),
-        });
-      }
-    } catch {
-      setWhopWallet({ connected: false, available: 0, pending: 0, reserve: 0, total: 0 });
-    } finally {
-      setLoadingWhop(false);
-    }
-  }, [ownerId]);
 
   const loadSales = useCallback(async () => {
     if (!ownerId) return;
@@ -571,7 +569,7 @@ export function WalletPage() {
       {showWithdrawModal && (
         <div
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs p-0 sm:p-4"
-          onClick={() => setShowWithdrawModal(false)}
+          onClick={closeWithdrawModal}
         >
           <div
             className="w-full sm:max-w-md max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-5 shadow-2xl space-y-4"
@@ -637,8 +635,7 @@ export function WalletPage() {
               </div>
             )}
 
-            {/* Whop Embedded Withdraw Widget — only rendered once the session token
-                and company ID are loaded and valid; failures degrade gracefully */}
+            {/* Whop Embedded Withdraw Widget */}
             <div className="min-h-[320px] rounded-2xl overflow-hidden">
               {sessionError ? null : elementsPromise && whopWallet?.whop_company_id ? (
                 <WithdrawErrorBoundary>
