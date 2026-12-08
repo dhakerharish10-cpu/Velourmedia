@@ -12,7 +12,7 @@ import {
   Landmark,
 } from 'lucide-react';
 import { useState, useEffect, useCallback, useMemo } from 'react';
-import { Elements, PayoutsWithdrawalsElement } from '@whop/embedded-components-react-js';
+import { Elements, WithdrawElement } from '@whop/embedded-components-react-js';
 import { loadWhopElements } from '@whop/embedded-components-vanilla-js';
 
 type FilterPill = 'All' | 'Earning' | 'Withdrawal';
@@ -559,7 +559,7 @@ export function WalletPage() {
             <div className="min-h-[320px] rounded-2xl overflow-hidden">
               {elementsPromise && whopWallet?.whop_company_id ? (
                 <Elements elements={elementsPromise}>
-                  <PayoutsWithdrawalsElement companyId={whopWallet.whop_company_id} />
+                  <WithdrawElement companyId={whopWallet.whop_company_id} />
                 </Elements>
               ) : (
                 <div className="flex items-center justify-center py-16 text-sm text-slate-500">
