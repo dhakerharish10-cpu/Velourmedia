@@ -4,7 +4,7 @@ import { Navbar } from '../components/Navbar';
 import { ContentCard } from '../components/ContentCard';
 import { AuthModal } from '../components/AuthModal';
 import type { Profile, Content } from '../lib/types';
-import { User as UserIcon, ArrowLeft } from 'lucide-react';
+import { User as UserIcon, ArrowLeft, BadgeCheck } from 'lucide-react';
 
 export type CreatorProfileStatus = 'loading' | 'ready' | 'not_found' | 'error';
 
@@ -160,9 +160,16 @@ export function CreatorProfile({ username, onNavigate }: CreatorProfileProps) {
                 )}
               </div>
               <div className="flex-1">
-                <h1 className="text-xl font-bold text-slate-900 dark:text-white">
-                  {creator.display_name || creator.username}
-                </h1>
+                <div className="inline-flex items-center gap-1.5">
+                  <h1 className="text-xl font-bold text-slate-900 dark:text-white">
+                    {creator.display_name || creator.username}
+                  </h1>
+                  <BadgeCheck
+                    size={19}
+                    className="shrink-0 text-emerald-500 fill-emerald-500/15"
+                    aria-label="Verified creator"
+                  />
+                </div>
                 <p className="text-sm text-slate-500 dark:text-zinc-400">@{creator.username}</p>
                 {creator.bio && (
                   <p className="text-sm text-slate-600 dark:text-zinc-500 mt-1 max-w-md">
