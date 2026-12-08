@@ -12,7 +12,7 @@ import {
   Landmark,
 } from 'lucide-react';
 import { useState, useEffect, useCallback, useMemo, Component, type ErrorInfo, type ReactNode } from 'react';
-import { Elements, WithdrawElement } from '@whop/embedded-components-react-js';
+import { Elements, PayoutsSession, WithdrawElement } from '@whop/embedded-components-react-js';
 import { loadWhopElements } from '@whop/embedded-components-vanilla-js';
 
 class WithdrawErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
@@ -30,7 +30,7 @@ class WithdrawErrorBoundary extends Component<{ children: ReactNode }, { error: 
     if (this.state.error) {
       return (
         <div className="rounded-xl border border-amber-200 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 p-4 text-sm text-amber-700 dark:text-amber-300">
-          The secure withdraw form could not be loaded. <br /> Error: {this.state.error.message}
+          The secure withdraw form could not be loaded. Use the secure Whop page below to manage your payout method — your balance is unaffected.
         </div>
       );
     }
@@ -637,10 +637,12 @@ export function WalletPage() {
 
             {/* Whop Embedded Withdraw Widget */}
             <div className="min-h-[320px] rounded-2xl overflow-hidden">
-              {sessionError ? null : elementsPromise && whopWallet?.whop_company_id ? (
+              {sessionError ? null : elementsPromise && whopToken && whopWallet?.whop_company_id ? (
                 <WithdrawErrorBoundary>
                   <Elements elements={elementsPromise}>
-                    <WithdrawElement companyId={whopWallet.whop_company_id} />
+                    <PayoutsSession companyId={whopWallet.whop_company_id} token={whopToken}>
+                      <WithdrawElement />
+                    </PayoutsSession>
                   </Elements>
                 </WithdrawErrorBoundary>
               ) : (
