@@ -11,9 +11,32 @@ import {
   X,
   Landmark,
 } from 'lucide-react';
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, Component, type ErrorInfo, type ReactNode } from 'react';
 import { Elements, WithdrawElement } from '@whop/embedded-components-react-js';
 import { loadWhopElements } from '@whop/embedded-components-vanilla-js';
+
+class WithdrawErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state = { error: null as Error | null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('[wallet] Whop withdraw widget crashed:', error, info.componentStack);
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="rounded-xl border border-amber-200 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 p-4 text-sm text-amber-700 dark:text-amber-300">
+          The secure withdraw form could not be loaded. Use the secure Whop page below to manage your payout method — your balance is unaffected.
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 type FilterPill = 'All' | 'Earning' | 'Withdrawal';
 
@@ -47,23 +70,68 @@ export function WalletPage() {
   // Bottom Sheet Modal state
   const [showWithdrawModal, setShowWithdrawModal] = useState(false);
   const [fallbackLoading, setFallbackLoading] = useState(false);
+  const [whopToken, setWhopToken] = useState<string | null>(null);
+  const [tokenLoading, setTokenLoading] = useState(false);
+  const [sessionError, setSessionError] = useState<string | null>(null);
 
   const ownerId = user?.id || profile?.id || null;
 
-  const elementsPromise = useMemo(() => {
-    if (!showWithdrawModal || !whopWallet?.connected) return null;
-    return loadWhopElements({
-      getToken: async () => {
-        const { data, error } = await supabase.functions.invoke('whop-wallet', {
-          body: { action: 'embed_token' },
-        });
-        if (error || !data?.token) {
-          throw new Error(data?.error || error?.message || 'Failed to load Whop session');
-        }
-        return data.token;
-      },
+  const fetchWhopToken = useCallback(async (): Promise<string> => {
+    const { data, error } = await supabase.functions.invoke('whop-wallet', {
+      body: { action: 'embed_token' },
     });
-  }, [showWithdrawModal, whopWallet?.connected]);
+    if (error) {
+      throw new Error(error.message || 'Whop session request failed');
+    }
+    // Validate the shape before trusting it
+    const token = typeof data?.token === 'string' ? data.token : '';
+    if (!token || token.length < 20) {
+      throw new Error(data?.error || 'Whop session token was missing or invalid');
+    }
+    return token;
+  }, []);
+
+  const handleWithdrawClick = useCallback(async () => {
+    setSessionError(null);
+    setTokenLoading(true);
+    try {
+      const token = await fetchWhopToken();
+      if (!whopWallet?.whop_company_id) {
+        throw new Error('Whop company ID is not available yet. Refresh the balance and try again.');
+      }
+      setWhopToken(token);
+      setShowWithdrawModal(true);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to start a Whop session';
+      console.error('[wallet] Whop embed session could not be created:', err);
+      setSessionError(
+        'We could not start the secure withdraw form right now. Please try again, or use the secure Whop page below to withdraw.'
+      );
+      setShowWithdrawModal(true);
+    } finally {
+      setTokenLoading(false);
+    }
+  }, [fetchWhopToken, whopWallet?.whop_company_id]);
+
+  const closeWithdrawModal = useCallback(() => {
+    setShowWithdrawModal(false);
+    setWhopToken(null);
+    setSessionError(null);
+    loadWhopWallet();
+  }, [loadWhopWallet]);
+
+  // Build the Whop elements promise ONLY after a valid session token exists
+  const elementsPromise = useMemo(() => {
+    if (!whopToken || !whopWallet?.whop_company_id) return null;
+    try {
+      return loadWhopElements({
+        getToken: async () => whopToken,
+      });
+    } catch (err) {
+      console.error('[wallet] loadWhopElements threw synchronously:', err);
+      return null;
+    }
+  }, [whopToken, whopWallet?.whop_company_id]);
 
   const loadWhopWallet = useCallback(async () => {
     if (!ownerId) return;
@@ -322,11 +390,21 @@ export function WalletPage() {
             <div>
               <button
                 type="button"
-                onClick={() => setShowWithdrawModal(true)}
-                className="px-5 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm transition-colors inline-flex items-center gap-2 shadow-sm"
+                onClick={handleWithdrawClick}
+                disabled={tokenLoading}
+                className="px-5 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm transition-colors inline-flex items-center gap-2 shadow-sm disabled:opacity-60"
               >
-                <Banknote size={16} />
-                Withdraw
+                {tokenLoading ? (
+                  <>
+                    <Loader2 size={16} className="animate-spin" />
+                    Preparing...
+                  </>
+                ) : (
+                  <>
+                    <Banknote size={16} />
+                    Withdraw
+                  </>
+                )}
               </button>
             </div>
 
@@ -519,10 +597,7 @@ export function WalletPage() {
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  setShowWithdrawModal(false);
-                  loadWhopWallet();
-                }}
+                onClick={closeWithdrawModal}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800"
               >
                 <X size={18} />
@@ -555,12 +630,22 @@ export function WalletPage() {
               Pending moves to Available as Whop settles your sales. The reserve covers refunds and chargebacks and is released on a schedule.
             </p>
 
-            {/* Whop Embedded Withdraw Widget */}
+            {/* Session error fallback message */}
+            {sessionError && (
+              <div className="rounded-xl border border-amber-200 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 p-4 text-sm text-amber-700 dark:text-amber-300">
+                {sessionError}
+              </div>
+            )}
+
+            {/* Whop Embedded Withdraw Widget — only rendered once the session token
+                and company ID are loaded and valid; failures degrade gracefully */}
             <div className="min-h-[320px] rounded-2xl overflow-hidden">
-              {elementsPromise && whopWallet?.whop_company_id ? (
-                <Elements elements={elementsPromise}>
-                  <WithdrawElement companyId={whopWallet.whop_company_id} />
-                </Elements>
+              {sessionError ? null : elementsPromise && whopWallet?.whop_company_id ? (
+                <WithdrawErrorBoundary>
+                  <Elements elements={elementsPromise}>
+                    <WithdrawElement companyId={whopWallet.whop_company_id} />
+                  </Elements>
+                </WithdrawErrorBoundary>
               ) : (
                 <div className="flex items-center justify-center py-16 text-sm text-slate-500">
                   <Loader2 size={18} className="animate-spin mr-2" />
