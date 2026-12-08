@@ -1,15 +1,17 @@
 import { useStore } from '../lib/store';
 import { supabase } from '../lib/supabase';
 import {
-  Wallet as WalletIcon, Clock, Banknote, Info, Lock, AlertCircle,
+  Wallet as WalletIcon,
+  Banknote,
   ShoppingBag,
+  Loader2,
+  ExternalLink,
+  RefreshCw,
+  ShieldCheck,
 } from 'lucide-react';
 import { useState, useEffect, useCallback } from 'react';
 
-type FilterPill = 'All' | 'Earning' | 'Bonus' | 'Withdrawal' | 'Adjustment';
-
-const MIN_WITHDRAWAL = 30;
-const HOLD_MS = 7 * 24 * 60 * 60 * 1000;
+type FilterPill = 'All' | 'Earning' | 'Withdrawal';
 
 interface SaleRow {
   id: string;
@@ -19,15 +21,52 @@ interface SaleRow {
   creator_earnings: number;
 }
 
+interface WhopWalletState {
+  connected: boolean;
+  whop_company_id?: string;
+  available: number;
+  pending: number;
+  reserve: number;
+  total: number;
+}
+
 export function WalletPage() {
-  const { user, profile, payouts, requestPayout, addToast, bankDetails } = useStore();
+  const { user, profile, payouts, addToast } = useStore();
   const [filter, setFilter] = useState<FilterPill>('All');
-  const [withdrawAmount, setWithdrawAmount] = useState('');
-  const [withdrawing, setWithdrawing] = useState(false);
   const [sales, setSales] = useState<SaleRow[]>([]);
-  const [liveBalance, setLiveBalance] = useState(0);
+  const [lifetimeEarnings, setLifetimeEarnings] = useState(0);
+
+  const [whopWallet, setWhopWallet] = useState<WhopWalletState | null>(null);
+  const [loadingWhop, setLoadingWhop] = useState(true);
+  const [actionLoading, setActionLoading] = useState(false);
 
   const ownerId = user?.id || profile?.id || null;
+
+  const loadWhopWallet = useCallback(async () => {
+    if (!ownerId) return;
+    setLoadingWhop(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('whop-wallet', {
+        body: { action: 'balance' },
+      });
+      if (error || data?.error) {
+        setWhopWallet({ connected: false, available: 0, pending: 0, reserve: 0, total: 0 });
+      } else {
+        setWhopWallet({
+          connected: Boolean(data?.connected),
+          whop_company_id: data?.whop_company_id,
+          available: Number(data?.available ?? 0),
+          pending: Number(data?.pending ?? 0),
+          reserve: Number(data?.reserve ?? 0),
+          total: Number(data?.total ?? 0),
+        });
+      }
+    } catch {
+      setWhopWallet({ connected: false, available: 0, pending: 0, reserve: 0, total: 0 });
+    } finally {
+      setLoadingWhop(false);
+    }
+  }, [ownerId]);
 
   const loadSales = useCallback(async () => {
     if (!ownerId) return;
@@ -71,9 +110,10 @@ export function WalletPage() {
 
       const amount = Number(p.amount_paid || 0);
       const storedNet = Number(p.net_to_creator);
-      const creatorEarnings = Number.isFinite(storedNet) && storedNet > 0
-        ? storedNet
-        : Math.round(amount * 0.7 * 100) / 100;
+      const creatorEarnings =
+        Number.isFinite(storedNet) && storedNet > 0
+          ? storedNet
+          : Math.round(amount * 0.7 * 100) / 100;
 
       merged.push({
         id: pid,
@@ -123,12 +163,13 @@ export function WalletPage() {
 
     merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
     setSales(merged);
-    setLiveBalance(Math.round(merged.reduce((s, r) => s + r.creator_earnings, 0) * 100) / 100);
+    setLifetimeEarnings(Math.round(merged.reduce((s, r) => s + r.creator_earnings, 0) * 100) / 100);
   }, [ownerId, profile?.id]);
 
   useEffect(() => {
+    loadWhopWallet();
     loadSales();
-  }, [loadSales]);
+  }, [loadWhopWallet, loadSales]);
 
   useEffect(() => {
     if (!ownerId) return;
@@ -136,46 +177,60 @@ export function WalletPage() {
       .channel('wallet-overall-realtime')
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'transactions' }, () => {
         loadSales();
+        loadWhopWallet();
       })
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'purchases' }, () => {
         loadSales();
+        loadWhopWallet();
       })
       .subscribe();
-    return () => { supabase.removeChannel(channel); };
-  }, [ownerId, loadSales]);
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [ownerId, loadSales, loadWhopWallet]);
 
-  const now = Date.now();
-  const pendingBalance = Math.round(
-    sales
-      .filter((s) => now - new Date(s.date).getTime() < HOLD_MS)
-      .reduce((sum, s) => sum + s.creator_earnings, 0) * 100
-  ) / 100;
+  const handleConnectWhop = async () => {
+    setActionLoading(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('whop-connect');
+      if (error) throw new Error(error.message || 'Failed to connect Whop');
+      if (data?.error) throw new Error(data.error);
+      if (!data?.url) throw new Error('Onboarding link not received.');
+      window.location.href = data.url;
+    } catch (err: unknown) {
+      addToast(err instanceof Error ? err.message : 'Could not connect Whop.', 'error');
+      setActionLoading(false);
+    }
+  };
 
-  const maturedEarnings = sales
-    .filter((s) => now - new Date(s.date).getTime() >= HOLD_MS)
-    .reduce((sum, s) => sum + s.creator_earnings, 0);
+  const handleWhopWithdraw = async () => {
+    setActionLoading(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('whop-wallet', {
+        body: { action: 'withdraw' },
+      });
+      if (error) throw new Error(error.message || 'Failed to open payout portal');
+      if (data?.error) throw new Error(data.error);
+      if (!data?.url) throw new Error('Payout portal link not received.');
+      window.location.href = data.url;
+    } catch (err: unknown) {
+      addToast(err instanceof Error ? err.message : 'Could not open Whop payouts.', 'error');
+      setActionLoading(false);
+    }
+  };
 
-  const usedPayouts = payouts
-    .filter((p) => ['pending', 'processing', 'success', 'completed'].includes(String(p.status)))
-    .reduce((s, p) => s + Number(p.amount_usd || 0), 0);
+  const available = whopWallet?.available ?? 0;
+  const reserveAndPending = (whopWallet?.reserve ?? 0) + (whopWallet?.pending ?? 0);
+  const total = whopWallet?.total ?? 0;
+  const availablePct = total > 0 ? Math.min(100, Math.round((available / total) * 100)) : 0;
 
-  const availableBalance = Math.max(0, Math.round((maturedEarnings - usedPayouts) * 100) / 100);
-
-  const pendingPayouts = payouts
-    .filter((p) => ['pending', 'processing'].includes(String(p.status)))
-    .reduce((s, p) => s + Number(p.amount_usd || 0), 0);
-
-  const canWithdraw = availableBalance >= MIN_WITHDRAWAL;
-  const hasPayoutMethod = !!bankDetails?.bank_account_number || !!profile?.upi_id || !!profile?.crypto_wallet_address;
-
-  const filters: FilterPill[] = ['All', 'Earning', 'Bonus', 'Withdrawal', 'Adjustment'];
+  const filters: FilterPill[] = ['All', 'Earning', 'Withdrawal'];
 
   const transactions = [
     ...sales.map((s) => ({
       id: s.id,
       type: 'Earning' as const,
       amount: s.creator_earnings,
-      fee: 0,
       status: 'success' as const,
       date: s.date,
       title: s.title,
@@ -184,7 +239,6 @@ export function WalletPage() {
       id: p.id,
       type: 'Withdrawal' as const,
       amount: Number(p.amount_usd),
-      fee: 0,
       status: p.status,
       date: p.requested_at,
       title: null as string | null,
@@ -193,151 +247,165 @@ export function WalletPage() {
 
   const filtered = filter === 'All' ? transactions : transactions.filter((t) => t.type === filter);
 
-  const handleWithdraw = async () => {
-    const amt = parseFloat(withdrawAmount);
-    if (isNaN(amt) || amt < MIN_WITHDRAWAL) {
-      addToast(`Minimum withdrawal is $${MIN_WITHDRAWAL.toFixed(2)}.`, 'error');
-      return;
-    }
-    if (amt > availableBalance) {
-      addToast('Withdrawal amount exceeds available balance.', 'error');
-      return;
-    }
-    if (!hasPayoutMethod) {
-      addToast('Please add a payout method in KYC settings first.', 'error');
-      return;
-    }
-    setWithdrawing(true);
-    const { error } = await requestPayout(amt);
-    setWithdrawing(false);
-    if (error) {
-      addToast(error, 'error');
-      return;
-    }
-    setWithdrawAmount('');
-    addToast(`Payout request for $${amt.toFixed(2)} submitted successfully.`, 'success');
-  };
-
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 max-w-3xl">
       <div>
-        <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Wallet</h1>
-        <p className="text-sm text-slate-500 dark:text-zinc-400 mt-1">Your overall earnings across all creators, withdrawals, and sales history.</p>
-      </div>
-
-      {/* Single Total Net Wallet Balance card */}
-      <div className="rounded-2xl bg-gradient-brand-card p-6 text-slate-900 dark:text-white shadow-lg shadow-indigo-600/20">
-        <div className="flex items-center gap-2 mb-3">
-          <WalletIcon size={18} className="text-indigo-200" />
-          <span className="text-xs font-semibold uppercase tracking-wider text-indigo-100">Total Net Wallet Balance</span>
-        </div>
-        <p className="text-4xl font-bold tracking-tight">${liveBalance.toFixed(2)}</p>
-        <p className="text-xs text-indigo-100/80 mt-2">
-          Your 70% earnings from {sales.length} total {sales.length === 1 ? 'sale' : 'sales'} across all creators (live)
+        <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white uppercase">
+          Wallet
+        </h1>
+        <p className="text-sm text-slate-500 dark:text-zinc-400 mt-1">
+          Manage your earnings, withdrawals, and transaction history.
         </p>
       </div>
 
-      {/* Secondary balance cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-5 shadow-sm">
-          <div className="flex items-center gap-2 mb-3">
-            <Banknote size={16} className="text-emerald-500" />
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">Available for Withdrawal</span>
+      {/* Whop Live Balance Card */}
+      <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-6 shadow-sm space-y-5">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-emerald-500/10 flex items-center justify-center shrink-0">
+              <WalletIcon size={20} className="text-emerald-600 dark:text-emerald-400" />
+            </div>
+            <div>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                Whop balance
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                Live from your connected Whop account — this is the money you can withdraw.
+              </p>
+            </div>
           </div>
-          <p className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">${availableBalance.toFixed(2)}</p>
-          <p className="text-xs text-slate-400 dark:text-zinc-500 mt-2">Ready to withdraw now</p>
-        </div>
 
-        <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-5 shadow-sm">
-          <div className="flex items-center gap-2 mb-3">
-            <Clock size={16} className="text-amber-500" />
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">Pending Balance</span>
-          </div>
-          <p className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">${pendingBalance.toFixed(2)}</p>
-          <p className="text-xs text-slate-400 dark:text-zinc-500 mt-2">From sales in the last 7 days</p>
-        </div>
-      </div>
-
-      {/* 7-day hold notice */}
-      <div className="rounded-xl bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-500/20 px-4 py-3 flex items-start gap-2.5">
-        <Info size={14} className="text-indigo-500 dark:text-indigo-400 shrink-0 mt-0.5" />
-        <p className="text-xs text-indigo-700 dark:text-indigo-300/80">
-          Funds are securely held for 7 days after a sale before becoming available for withdrawal. You keep 70% of every sale.
-        </p>
-      </div>
-
-      {/* Withdrawal section */}
-      <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-5 shadow-sm space-y-4">
-        <div className="flex items-center gap-2">
-          <Banknote size={18} className="text-indigo-600 dark:text-indigo-400" />
-          <h3 className="text-base font-semibold text-slate-900 dark:text-white">Request Withdrawal</h3>
-        </div>
-
-        {!canWithdraw && (
-          <div className="flex items-start gap-2.5 rounded-lg bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:bg-amber-500/20 px-4 py-3">
-            <Lock size={14} className="text-amber-500 shrink-0 mt-0.5" />
-            <p className="text-xs text-amber-700 dark:text-amber-400">
-              Minimum withdrawal requirement: <span className="font-semibold">${MIN_WITHDRAWAL.toFixed(2)}</span> Available Balance. You currently have ${availableBalance.toFixed(2)}.
-            </p>
-          </div>
-        )}
-
-        <div className="flex items-center gap-3">
-          <div className="relative flex-1">
-            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm font-semibold text-slate-400 dark:text-zinc-500">$</span>
-            <input
-              type="number"
-              min={MIN_WITHDRAWAL}
-              step="0.01"
-              value={withdrawAmount}
-              onChange={(e) => setWithdrawAmount(e.target.value)}
-              placeholder="0.00"
-              disabled={!canWithdraw}
-              className="w-full rounded-xl bg-white dark:bg-zinc-800/50 border border-slate-200 dark:border-zinc-700 pl-7 pr-3 py-3 text-sm font-semibold text-slate-900 dark:text-white placeholder:text-slate-300 dark:placeholder:text-zinc-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 disabled:opacity-50"
-            />
-          </div>
           <button
-            onClick={handleWithdraw}
-            disabled={!canWithdraw || withdrawing || !withdrawAmount}
-            className="px-6 py-3 rounded-xl bg-indigo-600 text-white font-semibold text-sm hover:bg-indigo-500 transition-colors disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-2 whitespace-nowrap"
+            type="button"
+            onClick={loadWhopWallet}
+            disabled={loadingWhop}
+            className="p-2 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors shrink-0"
+            title="Refresh balance"
           >
-            {withdrawing ? (
-              <>
-                <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                Processing...
-              </>
-            ) : (
-              <>
-                <Banknote size={16} />
-                Withdraw
-              </>
-            )}
+            <RefreshCw size={15} className={loadingWhop ? 'animate-spin' : ''} />
           </button>
         </div>
 
-        {!hasPayoutMethod && (
-          <div className="flex items-start gap-2.5 rounded-lg bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:bg-rose-500/20 px-4 py-3">
-            <AlertCircle size={14} className="text-rose-500 shrink-0 mt-0.5" />
-            <p className="text-xs text-rose-600 dark:text-rose-400">
-              No payout method configured. Add your bank, UPI, or crypto wallet details in KYC settings to enable withdrawals.
-            </p>
+        {loadingWhop ? (
+          <div className="flex items-center gap-2 py-6 text-sm text-slate-500 dark:text-zinc-400">
+            <Loader2 size={16} className="animate-spin" />
+            Loading live Whop balance...
+          </div>
+        ) : whopWallet?.connected ? (
+          <>
+            <div>
+              <button
+                type="button"
+                onClick={handleWhopWithdraw}
+                disabled={actionLoading}
+                className="px-5 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm transition-colors disabled:opacity-50 inline-flex items-center gap-2 shadow-sm"
+              >
+                {actionLoading ? (
+                  <>
+                    <Loader2 size={16} className="animate-spin" />
+                    Opening Whop...
+                  </>
+                ) : (
+                  <>
+                    <Banknote size={16} />
+                    Withdraw
+                  </>
+                )}
+              </button>
+            </div>
+
+            <div>
+              <p className="text-xs font-medium text-slate-500 dark:text-zinc-400">
+                Total balance
+              </p>
+              <p className="text-4xl font-bold tracking-tight text-slate-900 dark:text-white mt-1">
+                ${total.toFixed(2)}
+              </p>
+            </div>
+
+            {/* Available vs Reserve progress bar */}
+            <div className="space-y-3 pt-1">
+              <div className="w-full h-3 rounded-full bg-slate-200 dark:bg-zinc-800 overflow-hidden flex">
+                <div
+                  className="h-full bg-emerald-500 transition-all duration-500"
+                  style={{ width: `${availablePct}%` }}
+                />
+              </div>
+
+              <div className="space-y-2 text-sm">
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-2 text-slate-700 dark:text-zinc-300 font-medium">
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
+                    Available
+                  </span>
+                  <span className="font-semibold text-slate-900 dark:text-white">
+                    ${available.toFixed(2)}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-2 text-slate-500 dark:text-zinc-400 font-medium">
+                    <span className="w-2.5 h-2.5 rounded-full bg-slate-300 dark:bg-zinc-600" />
+                    Reserve / Pending
+                  </span>
+                  <span className="font-semibold text-slate-700 dark:text-zinc-300">
+                    ${reserveAndPending.toFixed(2)}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </>
+        ) : (
+          <div className="space-y-4 pt-1">
+            <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-800/40 p-4 flex items-start gap-3">
+              <ShieldCheck size={20} className="text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+              <p className="text-sm text-slate-600 dark:text-zinc-300">
+                Connect your Whop payout account to receive automatic 70% splits from every sale and withdraw anytime directly to your bank.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleConnectWhop}
+              disabled={actionLoading}
+              className="px-6 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm transition-colors disabled:opacity-50 inline-flex items-center gap-2 shadow-sm"
+            >
+              {actionLoading ? (
+                <>
+                  <Loader2 size={16} className="animate-spin" />
+                  Connecting...
+                </>
+              ) : (
+                <>
+                  <ExternalLink size={16} />
+                  Connect with Whop
+                </>
+              )}
+            </button>
           </div>
         )}
       </div>
 
-      {/* Pending payouts summary */}
-      <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-5 shadow-sm">
-        <div className="flex items-center gap-2 mb-3">
-          <Clock size={16} className="text-amber-500" />
-          <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">Pending Payouts</span>
+      {/* Lifetime Earnings Summary */}
+      <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-5 shadow-sm flex items-center justify-between">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
+            Lifetime Earnings (70%)
+          </p>
+          <p className="text-2xl font-bold text-slate-900 dark:text-white mt-1">
+            ${lifetimeEarnings.toFixed(2)}
+          </p>
         </div>
-        <p className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">${pendingPayouts.toFixed(2)}</p>
-        <p className="text-xs text-slate-400 dark:text-zinc-500 mt-2">Withdrawal requests being processed</p>
+        <span className="text-xs font-medium text-slate-500 dark:text-zinc-400">
+          {sales.length} total {sales.length === 1 ? 'sale' : 'sales'}
+        </span>
       </div>
 
       {/* Sales & Transactions History */}
       <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-5 shadow-sm">
-        <h3 className="text-base font-semibold text-slate-900 dark:text-white mb-4">Sales History</h3>
+        <h3 className="text-base font-semibold text-slate-900 dark:text-white mb-4">
+          Sales History
+        </h3>
 
         <div className="flex flex-wrap gap-2 mb-4">
           {filters.map((f) => (
@@ -346,7 +414,7 @@ export function WalletPage() {
               onClick={() => setFilter(f)}
               className={`px-3.5 py-1.5 rounded-full text-xs font-medium transition-all ${
                 filter === f
-                  ? 'bg-indigo-600 text-white'
+                  ? 'bg-emerald-600 text-white'
                   : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700'
               }`}
             >
@@ -358,37 +426,46 @@ export function WalletPage() {
         {filtered.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-12 text-center">
             <ShoppingBag size={28} className="text-slate-300 dark:text-zinc-600 mb-2" />
-            <p className="text-sm text-slate-400 dark:text-zinc-500">No sales yet. Your earnings will appear here in real time.</p>
+            <p className="text-sm text-slate-400 dark:text-zinc-500">
+              No sales yet. Your earnings will appear here in real time.
+            </p>
           </div>
         ) : (
           <div className="space-y-2">
             {filtered.map((t) => (
-              <div key={t.id} className="flex items-center justify-between rounded-xl border border-slate-100 dark:border-zinc-800 px-4 py-3 hover:bg-slate-50 dark:hover:bg-zinc-800/50 transition-colors">
+              <div
+                key={t.id}
+                className="flex items-center justify-between rounded-xl border border-slate-100 dark:border-zinc-800 px-4 py-3 hover:bg-slate-50 dark:hover:bg-zinc-800/50 transition-colors"
+              >
                 <div className="flex items-center gap-3 min-w-0">
-                  <span className={`px-2 py-0.5 rounded-full text-xs font-medium shrink-0 ${
-                    t.type === 'Withdrawal' ? 'bg-orange-100 text-orange-600 dark:bg-orange-500/10 dark:text-orange-400' :
-                    t.type === 'Earning' ? 'bg-emerald-100 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400' :
-                    'bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-300'
-                  }`}>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-xs font-medium shrink-0 ${
+                      t.type === 'Withdrawal'
+                        ? 'bg-orange-100 text-orange-600 dark:bg-orange-500/10 dark:text-orange-400'
+                        : 'bg-emerald-100 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400'
+                    }`}
+                  >
                     {t.type}
                   </span>
                   <div className="min-w-0">
-                    <p className="text-sm text-slate-700 dark:text-zinc-300 truncate">{t.title || 'Sale'}</p>
-                    <p className="text-xs text-slate-400 dark:text-zinc-500">{new Date(t.date).toLocaleDateString()}</p>
+                    <p className="text-sm text-slate-700 dark:text-zinc-300 truncate">
+                      {t.title || 'Sale'}
+                    </p>
+                    <p className="text-xs text-slate-400 dark:text-zinc-500">
+                      {new Date(t.date).toLocaleDateString()}
+                    </p>
                   </div>
                 </div>
                 <div className="flex items-center gap-3 shrink-0">
-                  <span className={`text-sm font-semibold ${t.type === 'Withdrawal' ? 'text-slate-700 dark:text-zinc-300' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                  <span
+                    className={`text-sm font-semibold ${
+                      t.type === 'Withdrawal'
+                        ? 'text-slate-700 dark:text-zinc-300'
+                        : 'text-emerald-600 dark:text-emerald-400'
+                    }`}
+                  >
                     {t.type === 'Withdrawal' ? '-' : '+'}${t.amount.toFixed(2)}
                   </span>
-                  {t.type === 'Withdrawal' && (
-                    <span className={`text-xs font-medium capitalize px-2 py-0.5 rounded-full ${
-                      t.status === 'success' ? 'bg-emerald-100 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400'
-                      : t.status === 'processing' ? 'bg-blue-100 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400'
-                      : t.status === 'pending' ? 'bg-amber-100 text-amber-600 dark:bg-amber-500/10 dark:text-amber-400'
-                      : 'bg-red-100 text-red-600 dark:bg-red-500/10 dark:text-red-400'
-                    }`}>{t.status}</span>
-                  )}
                 </div>
               </div>
             ))}
