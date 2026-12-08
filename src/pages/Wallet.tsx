@@ -8,8 +8,12 @@ import {
   ExternalLink,
   RefreshCw,
   ShieldCheck,
+  X,
+  Landmark,
 } from 'lucide-react';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
+import { Elements, PayoutsWithdrawalsElement } from '@whop/embedded-components-react-js';
+import { loadWhopElements } from '@whop/embedded-components-vanilla-js';
 
 type FilterPill = 'All' | 'Earning' | 'Withdrawal';
 
@@ -40,7 +44,26 @@ export function WalletPage() {
   const [loadingWhop, setLoadingWhop] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
 
+  // Bottom Sheet Modal state
+  const [showWithdrawModal, setShowWithdrawModal] = useState(false);
+  const [fallbackLoading, setFallbackLoading] = useState(false);
+
   const ownerId = user?.id || profile?.id || null;
+
+  const elementsPromise = useMemo(() => {
+    if (!showWithdrawModal || !whopWallet?.connected) return null;
+    return loadWhopElements({
+      getToken: async () => {
+        const { data, error } = await supabase.functions.invoke('whop-wallet', {
+          body: { action: 'embed_token' },
+        });
+        if (error || !data?.token) {
+          throw new Error(data?.error || error?.message || 'Failed to load Whop session');
+        }
+        return data.token;
+      },
+    });
+  }, [showWithdrawModal, whopWallet?.connected]);
 
   const loadWhopWallet = useCallback(async () => {
     if (!ownerId) return;
@@ -203,8 +226,8 @@ export function WalletPage() {
     }
   };
 
-  const handleWhopWithdraw = async () => {
-    setActionLoading(true);
+  const handleOpenWhopSecurePage = async () => {
+    setFallbackLoading(true);
     try {
       const { data, error } = await supabase.functions.invoke('whop-wallet', {
         body: { action: 'withdraw' },
@@ -212,15 +235,18 @@ export function WalletPage() {
       if (error) throw new Error(error.message || 'Failed to open payout portal');
       if (data?.error) throw new Error(data.error);
       if (!data?.url) throw new Error('Payout portal link not received.');
-      window.location.href = data.url;
+      window.open(data.url, '_blank', 'noopener,noreferrer');
     } catch (err: unknown) {
       addToast(err instanceof Error ? err.message : 'Could not open Whop payouts.', 'error');
-      setActionLoading(false);
+    } finally {
+      setFallbackLoading(false);
     }
   };
 
   const available = whopWallet?.available ?? 0;
-  const reserveAndPending = (whopWallet?.reserve ?? 0) + (whopWallet?.pending ?? 0);
+  const pending = whopWallet?.pending ?? 0;
+  const reserve = whopWallet?.reserve ?? 0;
+  const reserveAndPending = reserve + pending;
   const total = whopWallet?.total ?? 0;
   const availablePct = total > 0 ? Math.min(100, Math.round((available / total) * 100)) : 0;
 
@@ -296,21 +322,11 @@ export function WalletPage() {
             <div>
               <button
                 type="button"
-                onClick={handleWhopWithdraw}
-                disabled={actionLoading}
-                className="px-5 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm transition-colors disabled:opacity-50 inline-flex items-center gap-2 shadow-sm"
+                onClick={() => setShowWithdrawModal(true)}
+                className="px-5 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm transition-colors inline-flex items-center gap-2 shadow-sm"
               >
-                {actionLoading ? (
-                  <>
-                    <Loader2 size={16} className="animate-spin" />
-                    Opening Whop...
-                  </>
-                ) : (
-                  <>
-                    <Banknote size={16} />
-                    Withdraw
-                  </>
-                )}
+                <Banknote size={16} />
+                Withdraw
               </button>
             </div>
 
@@ -472,6 +488,105 @@ export function WalletPage() {
           </div>
         )}
       </div>
+
+      {/* Embedded Whop Withdraw Bottom Sheet Modal */}
+      {showWithdrawModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs p-0 sm:p-4"
+          onClick={() => setShowWithdrawModal(false)}
+        >
+          <div
+            className="w-full sm:max-w-md max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Drag handle for mobile */}
+            <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-zinc-700 mx-auto sm:hidden" />
+
+            {/* Modal Header */}
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-xl bg-emerald-500/10 flex items-center justify-center shrink-0">
+                  <Landmark size={18} className="text-emerald-600 dark:text-emerald-400" />
+                </div>
+                <div>
+                  <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                    Withdraw via Whop
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-zinc-400">
+                    Your money goes to a payout method saved with Whop.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowWithdrawModal(false);
+                  loadWhopWallet();
+                }}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Available / Pending / Reserve strip */}
+            <div className="grid grid-cols-3 gap-2 rounded-2xl bg-slate-50 dark:bg-zinc-800/60 p-3 text-left">
+              <div>
+                <p className="text-[11px] text-slate-500 dark:text-zinc-400">Available</p>
+                <p className="text-sm font-bold text-emerald-600 dark:text-emerald-400">
+                  ${available.toFixed(2)}
+                </p>
+              </div>
+              <div>
+                <p className="text-[11px] text-slate-500 dark:text-zinc-400">Pending</p>
+                <p className="text-sm font-bold text-slate-900 dark:text-white">
+                  ${pending.toFixed(2)}
+                </p>
+              </div>
+              <div>
+                <p className="text-[11px] text-slate-500 dark:text-zinc-400">Reserve</p>
+                <p className="text-sm font-bold text-slate-900 dark:text-white">
+                  ${reserve.toFixed(2)}
+                </p>
+              </div>
+            </div>
+
+            <p className="text-[11px] text-slate-500 dark:text-zinc-400 leading-relaxed">
+              Pending moves to Available as Whop settles your sales. The reserve covers refunds and chargebacks and is released on a schedule.
+            </p>
+
+            {/* Whop Embedded Withdraw Widget */}
+            <div className="min-h-[320px] rounded-2xl overflow-hidden">
+              {elementsPromise && whopWallet?.whop_company_id ? (
+                <Elements elements={elementsPromise}>
+                  <PayoutsWithdrawalsElement companyId={whopWallet.whop_company_id} />
+                </Elements>
+              ) : (
+                <div className="flex items-center justify-center py-16 text-sm text-slate-500">
+                  <Loader2 size={18} className="animate-spin mr-2" />
+                  Loading withdraw form...
+                </div>
+              )}
+            </div>
+
+            {/* Fallback link at bottom */}
+            <div className="pt-2 border-t border-slate-100 dark:border-zinc-800">
+              <p className="text-xs text-slate-500 dark:text-zinc-400">
+                Payout details form too small to fill in?
+              </p>
+              <button
+                type="button"
+                onClick={handleOpenWhopSecurePage}
+                disabled={fallbackLoading}
+                className="mt-1 inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white hover:underline disabled:opacity-50"
+              >
+                {fallbackLoading ? 'Opening...' : "Add a payout method on Whop's secure page"}
+                <ExternalLink size={12} />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
