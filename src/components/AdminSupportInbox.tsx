@@ -144,7 +144,7 @@ export function AdminSupportInbox() {
     [threads, selectedThreadKey]
   );
 
-  // Chat open karte hi us Gmail ke sabhi unread messages ko read mark karna
+  // Chat open karte hi us Gmail ke sabhi unread user messages ko read mark karna
   useEffect(() => {
     if (!activeThread || activeThread.unreadCount === 0) return;
 
@@ -188,7 +188,7 @@ export function AdminSupportInbox() {
         user_email: activeThread.userEmail !== 'No email' ? activeThread.userEmail : null,
         sender_role: 'admin',
         message: text,
-        is_read: true,
+        is_read: false, // Creator ko unread alert dikhane ke liye false
       })
       .select()
       .single();
@@ -389,7 +389,12 @@ export function AdminSupportInbox() {
                             minute: '2-digit',
                           })}
                         </span>
-                        {isAdmin && <CheckCheck size={13} />}
+                        {isAdmin && (
+                          <CheckCheck
+                            size={13}
+                            className={msg.is_read ? 'text-sky-300' : 'text-indigo-200/70'}
+                          />
+                        )}
                       </div>
                     </div>
                   </div>
