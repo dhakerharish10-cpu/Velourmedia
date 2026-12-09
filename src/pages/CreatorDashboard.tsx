@@ -11,6 +11,17 @@ import {
 type FilterTab = 'ALL' | 'ACTIVE' | 'INACTIVE';
 type SortOption = 'Newest' | 'Oldest' | 'Most Views' | 'Most Sales';
 
+interface AnalyticsPost {
+  id: string;
+  title: string;
+  media_type: string;
+  thumbnail_url?: string | null;
+  media_url: string;
+  views_count?: number;
+  price: number;
+  creator_id: string;
+}
+
 function StatCard({ icon: Icon, label, value, accent }: { icon: LucideIcon; label: string; value: string; accent?: boolean }) {
   return (
     <div className={`rounded-2xl border p-5 transition-all ${accent ? 'border-transparent bg-gradient-brand-card shadow-lg shadow-indigo-600/20' : 'border-slate-200 bg-white shadow-sm'}`}>
@@ -25,15 +36,21 @@ function StatCard({ icon: Icon, label, value, accent }: { icon: LucideIcon; labe
   );
 }
 
-async function fetchCreatorLiveSales(creatorId: string) {
+async function fetchCreatorsLiveSales(creatorIds: string[]) {
+  const uniqueIds = Array.from(new Set(creatorIds.filter(Boolean)));
+  if (uniqueIds.length === 0) {
+    return { rows: [], totalGross: 0, totalNet: 0, totalCount: 0 };
+  }
+  const idSet = new Set(uniqueIds);
+
   const [purchRes, txRes] = await Promise.all([
     supabase
       .from('purchases')
       .select('id, content_id, amount_paid, net_to_creator, payment_id, status, content:content(id, title, creator_id)'),
     supabase
       .from('transactions')
-      .select('id, content_id, amount, creator_earnings, raw_payload')
-      .eq('creator_id', creatorId),
+      .select('id, content_id, creator_id, amount, creator_earnings, raw_payload')
+      .in('creator_id', uniqueIds),
   ]);
 
   const seen = new Set<string>();
@@ -44,7 +61,8 @@ async function fetchCreatorLiveSales(creatorId: string) {
 
   for (const p of (purchRes.data || []) as Array<Record<string, unknown>>) {
     const content = p.content as Record<string, unknown> | undefined;
-    if (content?.creator_id !== creatorId) continue;
+    const cId = content?.creator_id ? String(content.creator_id) : '';
+    if (!idSet.has(cId)) continue;
     if (p.status && p.status !== 'active' && p.status !== 'completed') continue;
 
     const pid = String(p.id);
@@ -138,7 +156,7 @@ export function CreatorProfileView({ onNavigate: _onNavigate }: { onNavigate: (p
 
   const loadCreatorStats = useCallback(async () => {
     if (!creatorId) return;
-    const { rows, totalNet } = await fetchCreatorLiveSales(creatorId);
+    const { rows, totalNet } = await fetchCreatorsLiveSales([creatorId]);
     const map: Record<string, { sales: number; earned: number }> = {};
     for (const r of rows) {
       map[r.content_id] = { sales: r.sales_count, earned: r.net };
@@ -528,31 +546,53 @@ export function CreatorProfileView({ onNavigate: _onNavigate }: { onNavigate: (p
 }
 
 export function CreatorAnalyticsView({ onNavigate: _onNavigate }: { onNavigate: (path: string) => void }) {
-  const { user, myContent, salesVisibilityPercent, profile } = useStore();
+  const { user, myContent, salesVisibilityPercent, profile, profiles } = useStore();
+  const [scope, setScope] = useState<'all' | 'current'>('all');
+  const [allPosts, setAllPosts] = useState<AnalyticsPost[]>([]);
   const [postSales, setPostSales] = useState<Array<{ content_id: string; title: string; sales_count: number; gross: number; net: number }>>([]);
   const [liveGross, setLiveGross] = useState(0);
   const [liveNet, setLiveNet] = useState(0);
   const [liveSalesCount, setLiveSalesCount] = useState(0);
 
-  const creatorId = profile?.id || user?.id || null;
+  const activeCreatorIds = useMemo(() => {
+    if (scope === 'all' && profiles.length > 0) {
+      return profiles.map((p) => p.id);
+    }
+    const single = profile?.id || user?.id;
+    return single ? [single] : [];
+  }, [scope, profiles, profile?.id, user?.id]);
 
   const loadCreatorAnalytics = useCallback(async () => {
-    if (!creatorId) return;
-    const { rows, totalGross, totalNet, totalCount } = await fetchCreatorLiveSales(creatorId);
-    setPostSales(rows);
-    setLiveGross(totalGross);
-    setLiveNet(totalNet);
-    setLiveSalesCount(totalCount);
-  }, [creatorId]);
+    if (activeCreatorIds.length === 0) return;
+
+    const [salesData, postsRes] = await Promise.all([
+      fetchCreatorsLiveSales(activeCreatorIds),
+      scope === 'all' && profiles.length > 1
+        ? supabase
+            .from('content')
+            .select('id, title, media_type, thumbnail_url, media_url, views_count, price, creator_id')
+            .in('creator_id', activeCreatorIds)
+        : Promise.resolve({ data: null }),
+    ]);
+
+    setPostSales(salesData.rows);
+    setLiveGross(salesData.totalGross);
+    setLiveNet(salesData.totalNet);
+    setLiveSalesCount(salesData.totalCount);
+
+    if (postsRes.data) {
+      setAllPosts(postsRes.data as AnalyticsPost[]);
+    }
+  }, [activeCreatorIds, scope, profiles.length]);
 
   useEffect(() => {
     loadCreatorAnalytics();
   }, [loadCreatorAnalytics]);
 
   useEffect(() => {
-    if (!creatorId) return;
+    if (activeCreatorIds.length === 0) return;
     const channel = supabase
-      .channel(`creator-analytics-${creatorId}`)
+      .channel(`creator-analytics-${activeCreatorIds.join('-')}`)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'purchases' }, () => {
         loadCreatorAnalytics();
       })
@@ -561,33 +601,65 @@ export function CreatorAnalyticsView({ onNavigate: _onNavigate }: { onNavigate: 
       })
       .subscribe();
     return () => { supabase.removeChannel(channel); };
-  }, [creatorId, loadCreatorAnalytics]);
+  }, [activeCreatorIds, loadCreatorAnalytics]);
 
   if (!user) return null;
 
+  const displayPosts: AnalyticsPost[] =
+    scope === 'all' && profiles.length > 1 ? allPosts : (myContent as AnalyticsPost[]);
+
   const ratio = salesVisibilityPercent / 100;
-  const totalViews = myContent.reduce((sum, item) => sum + (item.views_count || 0), 0);
+  const totalViews = displayPosts.reduce((sum, item) => sum + (item.views_count || 0), 0);
   const grossRevenue = Math.round(liveGross * ratio * 100) / 100;
   const netRevenue = Math.round(liveNet * ratio * 100) / 100;
   const totalSales = Math.round(liveSalesCount * ratio);
 
   const salesByPostId = new Map(postSales.map((r) => [r.content_id, r.sales_count]));
-  const sortedByViews = [...myContent].sort((a, b) => (b.views_count || 0) - (a.views_count || 0)).slice(0, 5);
+  const sortedByViews = [...displayPosts].sort((a, b) => (b.views_count || 0) - (a.views_count || 0)).slice(0, 5);
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900">Analytics</h1>
-        <p className="text-sm text-slate-500 mt-1">
-          Performance for @{profile?.username || 'creator'}.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">Analytics</h1>
+          <p className="text-sm text-slate-500 mt-1">
+            {scope === 'all' && profiles.length > 1
+              ? `Combined performance across all ${profiles.length} personas.`
+              : `Performance for @${profile?.username || 'creator'}.`}
+          </p>
+        </div>
+
+        {profiles.length > 1 && (
+          <div className="flex gap-1.5">
+            <button
+              onClick={() => setScope('all')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                scope === 'all'
+                  ? 'bg-indigo-600 text-white'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              }`}
+            >
+              All Personas ({profiles.length})
+            </button>
+            <button
+              onClick={() => setScope('current')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                scope === 'current'
+                  ? 'bg-indigo-600 text-white'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              }`}
+            >
+              @{profile?.username || 'Current'}
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard icon={Eye} label="Total Views" value={totalViews.toString()} accent />
         <StatCard icon={BarChart3} label="Total Sales" value={totalSales.toString()} />
         <StatCard icon={DollarSign} label="Net Revenue (70%)" value={`$${netRevenue.toFixed(2)}`} />
-        <StatCard icon={Package} label="Total Posts" value={myContent.length.toString()} />
+        <StatCard icon={Package} label="Total Posts" value={displayPosts.length.toString()} />
       </div>
 
       <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-sm">
@@ -603,7 +675,7 @@ export function CreatorAnalyticsView({ onNavigate: _onNavigate }: { onNavigate: 
           </div>
           <div className="flex items-center justify-between py-2">
             <span className="text-sm text-slate-600">Total Posts</span>
-            <span className="text-sm font-semibold text-slate-900">{myContent.length}</span>
+            <span className="text-sm font-semibold text-slate-900">{displayPosts.length}</span>
           </div>
         </div>
       </div>
