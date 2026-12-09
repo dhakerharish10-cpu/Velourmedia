@@ -1,12 +1,13 @@
-import { useState } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useStore } from '../lib/store';
+import { supabase } from '../lib/supabase';
 import {
-  Home, Wallet, ShieldCheck, Gift, Settings, ChevronDown, ChevronRight, Plus, Sparkles, X, Crown, LogOut, Library, Shield,
+  Home, Wallet, MessageSquare, ShieldCheck, Gift, Settings, ChevronDown, ChevronRight, Plus, Sparkles, X, Crown, LogOut, Library, Shield,
   FilePlus, User, BarChart3, Cog, Headset,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
-export type AppRoute = 'home' | 'wallet' | 'kyc' | 'refer' | 'settings' | 'library';
+export type AppRoute = 'home' | 'wallet' | 'support-chat' | 'kyc' | 'refer' | 'settings' | 'library';
 
 interface SidebarProps {
   current: AppRoute;
@@ -17,6 +18,7 @@ interface SidebarProps {
 const NAV_ITEMS: { id: AppRoute; label: string; icon: LucideIcon; path: string }[] = [
   { id: 'home', label: 'Home', icon: Home, path: 'dashboard' },
   { id: 'wallet', label: 'Wallet', icon: Wallet, path: 'wallet' },
+  { id: 'support-chat', label: 'Support Chat', icon: MessageSquare, path: 'support-chat' },
   { id: 'kyc', label: 'KYC Verification', icon: ShieldCheck, path: 'kyc' },
   { id: 'refer', label: 'Refer & Earn', icon: Gift, path: 'refer' },
   { id: 'library', label: 'Library', icon: Library, path: 'library' },
@@ -34,8 +36,49 @@ export function Sidebar({ current, onNavigate, onClose }: SidebarProps) {
   const { user, profile, profiles, setActiveProfile, openPersonaSwitcher, signOut, addToast, openUpload, isAdminEmail } = useStore();
   const [creatorsOpen, setCreatorsOpen] = useState(true);
   const [expandedCreator, setExpandedCreator] = useState<string | null>(profile?.id || null);
+  const [unreadSupportCount, setUnreadSupportCount] = useState(0);
 
   const isAdmin = !!profile?.is_admin || isAdminEmail;
+
+  const fetchUnreadSupport = useCallback(async () => {
+    if (!user?.id || isAdmin) {
+      setUnreadSupportCount(0);
+      return;
+    }
+    const { count } = await supabase
+      .from('support_messages')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', user.id)
+      .eq('sender_role', 'admin')
+      .eq('is_read', false);
+
+    setUnreadSupportCount(count || 0);
+  }, [user?.id, isAdmin]);
+
+  useEffect(() => {
+    fetchUnreadSupport();
+    if (!user?.id || isAdmin) return;
+
+    const channel = supabase
+      .channel(`sidebar-support-unread-${user.id}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'support_messages',
+          filter: `user_id=eq.${user.id}`,
+        },
+        () => {
+          fetchUnreadSupport();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [user?.id, isAdmin, current, fetchUnreadSupport]);
 
   const handleNav = (path: string) => {
     onNavigate(path);
@@ -105,6 +148,7 @@ export function Sidebar({ current, onNavigate, onClose }: SidebarProps) {
       <nav className="flex-1 overflow-y-auto scrollbar-hide px-3 py-3 space-y-0.5">
         {NAV_ITEMS.map((item) => {
           const active = current === item.id;
+          const showSupportAlert = item.id === 'support-chat' && unreadSupportCount > 0;
           return (
             <button
               key={item.id}
@@ -116,7 +160,13 @@ export function Sidebar({ current, onNavigate, onClose }: SidebarProps) {
               }`}
             >
               <item.icon size={18} className={active ? 'text-indigo-500' : 'text-slate-400 dark:text-zinc-500'} />
-              {item.label}
+              <span className="flex-1 text-left">{item.label}</span>
+              {showSupportAlert && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500 text-white shadow-sm">
+                  <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                  {unreadSupportCount > 9 ? '9+' : unreadSupportCount}
+                </span>
+              )}
             </button>
           );
         })}
@@ -205,7 +255,7 @@ export function Sidebar({ current, onNavigate, onClose }: SidebarProps) {
         </div>
       </nav>
 
-      {/* Support + Sign out */}
+      {/* Support (Direct Gmail) + Sign out */}
       <div className="px-3 py-3 border-t border-slate-200 dark:border-zinc-800 shrink-0 space-y-0.5">
         <a
           href="mailto:support@velourmedia.site?subject=VelourMedia%20Creator%20Support%20Request"
