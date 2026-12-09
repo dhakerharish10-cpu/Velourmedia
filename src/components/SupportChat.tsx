@@ -1,6 +1,6 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
-import { MessageCircle, X, Send, Loader2, Headphones } from 'lucide-react';
+import { Send, Loader2, Headphones, CheckCheck } from 'lucide-react';
 import type { User } from '@supabase/supabase-js';
 
 interface SupportMessage {
@@ -10,19 +10,18 @@ interface SupportMessage {
   user_email: string | null;
   sender_role: 'user' | 'admin';
   message: string;
+  is_read: boolean;
   created_at: string;
 }
 
 export function SupportChat() {
-  const [isOpen, setIsOpen] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [messages, setMessages] = useState<SupportMessage[]>([]);
   const [input, setInput] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
-  // Hamesha main logged-in Gmail account lega (sub-creators se independent)
   useEffect(() => {
     supabase.auth.getUser().then(({ data }) => {
       setUser(data.user ?? null);
@@ -37,8 +36,17 @@ export function SupportChat() {
     };
   }, []);
 
+  const markAdminRepliesRead = useCallback(async (userId: string) => {
+    await supabase
+      .from('support_messages')
+      .update({ is_read: true })
+      .eq('user_id', userId)
+      .eq('sender_role', 'admin')
+      .eq('is_read', false);
+  }, []);
+
   useEffect(() => {
-    if (!isOpen || !user) return;
+    if (!user) return;
 
     const fetchMessages = async () => {
       setLoading(true);
@@ -50,12 +58,15 @@ export function SupportChat() {
 
       if (data) setMessages(data as SupportMessage[]);
       setLoading(false);
+
+      // Page khulte hi admin ke unread replies read mark ho jayenge
+      await markAdminRepliesRead(user.id);
     };
 
     fetchMessages();
 
     const channel = supabase
-      .channel(`support-chat-${user.id}`)
+      .channel(`support-chat-page-${user.id}`)
       .on(
         'postgres_changes',
         {
@@ -67,6 +78,10 @@ export function SupportChat() {
         (payload) => {
           const newMsg = payload.new as SupportMessage;
           setMessages((prev) => (prev.some((m) => m.id === newMsg.id) ? prev : [...prev, newMsg]));
+
+          if (newMsg.sender_role === 'admin') {
+            markAdminRepliesRead(user.id);
+          }
         }
       )
       .subscribe();
@@ -74,11 +89,11 @@ export function SupportChat() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [isOpen, user]);
+  }, [user, markAdminRepliesRead]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, isOpen]);
+  }, [messages]);
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -102,6 +117,7 @@ export function SupportChat() {
         user_email: normalizedEmail,
         sender_role: 'user',
         message: text,
+        is_read: false,
       })
       .select()
       .single();
@@ -114,118 +130,114 @@ export function SupportChat() {
   };
 
   return (
-    <div className="fixed bottom-5 right-5 z-[110]">
-      {isOpen && (
-        <div className="mb-3 w-[340px] sm:w-[370px] rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 shadow-2xl overflow-hidden animate-scale-in">
-          {/* Header */}
-          <div className="bg-indigo-600 px-4 py-3.5 flex items-center justify-between text-white">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-white/15 flex items-center justify-center shrink-0">
-                <Headphones size={18} />
-              </div>
-              <div className="min-w-0">
-                <h3 className="text-sm font-semibold leading-tight">Velour Support</h3>
-                <p className="text-[11px] text-indigo-100 truncate">
-                  {user?.email ? user.email : 'Typically replies within a few hours'}
-                </p>
-              </div>
+    <div className="space-y-4">
+      <div>
+        <h1 className="text-2xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
+          <Headphones size={22} className="text-indigo-600 dark:text-indigo-400" />
+          Support Chat
+        </h1>
+        <p className="text-sm text-slate-500 dark:text-zinc-400 mt-1">
+          Velour Media team se seedha baat karein ({user?.email || 'Your Account'})
+        </p>
+      </div>
+
+      <div className="h-[calc(100vh-220px)] min-h-[450px] max-h-[650px] rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-sm overflow-hidden flex flex-col">
+        {/* Header */}
+        <div className="bg-indigo-600 px-5 py-3.5 flex items-center justify-between text-white">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+              <Headphones size={19} />
             </div>
-            <button
-              onClick={() => setIsOpen(false)}
-              className="text-white/80 hover:text-white transition-colors shrink-0 ml-2"
-              aria-label="Close support chat"
-            >
-              <X size={18} />
-            </button>
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold leading-tight">Velour Support Team</h2>
+              <p className="text-xs text-indigo-100 truncate">
+                Account: {user?.email || 'Not signed in'}
+              </p>
+            </div>
           </div>
+          <span className="text-[11px] px-2.5 py-1 rounded-full bg-white/15 font-medium shrink-0">
+            Live Chat
+          </span>
+        </div>
 
-          {/* Messages Body */}
-          <div className="h-80 overflow-y-auto p-4 space-y-3 bg-slate-50 dark:bg-zinc-950/60">
-            {!user ? (
-              <div className="h-full flex flex-col items-center justify-center text-center px-4">
-                <p className="text-sm font-medium text-slate-800 dark:text-zinc-200">
-                  Live Support Chat
-                </p>
-                <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1">
-                  Support team se baat karne ke liye pehle apne Gmail account mein Log In karein.
-                </p>
+        {/* Messages Body */}
+        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3 bg-slate-50/70 dark:bg-zinc-950/60">
+          {loading ? (
+            <div className="h-full flex items-center justify-center">
+              <Loader2 size={24} className="animate-spin text-indigo-500" />
+            </div>
+          ) : (
+            <>
+              <div className="max-w-md rounded-2xl bg-white dark:bg-zinc-800/80 border border-slate-200 dark:border-zinc-700/60 px-4 py-3 text-xs text-slate-600 dark:text-zinc-300">
+                Hi! Velour Media support mein aapka swagat hai. Payment, KYC, ya account se juda koi bhi issue yahan likhein — hamari team yahin reply karegi.
               </div>
-            ) : loading ? (
-              <div className="h-full flex items-center justify-center">
-                <Loader2 size={22} className="animate-spin text-indigo-500" />
-              </div>
-            ) : (
-              <>
-                <div className="rounded-xl bg-white dark:bg-zinc-800/80 border border-slate-200 dark:border-zinc-700/60 px-3.5 py-2.5 text-xs text-slate-600 dark:text-zinc-300">
-                  Hi! Velour Media support mein aapka swagat hai. Apna sawaal ya issue yahan likhein.
-                </div>
 
-                {messages.map((msg) => {
-                  const isUser = msg.sender_role === 'user';
-                  return (
+              {messages.map((msg) => {
+                const isUser = msg.sender_role === 'user';
+                return (
+                  <div
+                    key={msg.id}
+                    className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
+                  >
                     <div
-                      key={msg.id}
-                      className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
+                      className={`max-w-[82%] sm:max-w-[70%] rounded-2xl px-4 py-2.5 text-sm break-words shadow-sm ${
+                        isUser
+                          ? 'bg-indigo-600 text-white rounded-br-sm'
+                          : 'bg-white dark:bg-zinc-800 text-slate-800 dark:text-zinc-100 border border-slate-200 dark:border-zinc-700 rounded-bl-sm'
+                      }`}
                     >
+                      <p>{msg.message}</p>
                       <div
-                        className={`max-w-[82%] rounded-2xl px-3.5 py-2 text-sm break-words ${
-                          isUser
-                            ? 'bg-indigo-600 text-white rounded-br-sm'
-                            : 'bg-white dark:bg-zinc-800 text-slate-800 dark:text-zinc-100 border border-slate-200 dark:border-zinc-700 rounded-bl-sm'
+                        className={`flex items-center justify-end gap-1 mt-1 text-[10px] ${
+                          isUser ? 'text-indigo-200' : 'text-slate-400 dark:text-zinc-500'
                         }`}
                       >
-                        {msg.message}
+                        <span>
+                          {new Date(msg.created_at).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                        {isUser && <CheckCheck size={13} />}
                       </div>
-                      <span className="text-[10px] text-slate-400 dark:text-zinc-500 mt-1 px-1">
-                        {isUser ? 'You' : 'Support'} •{' '}
-                        {new Date(msg.created_at).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </span>
                     </div>
-                  );
-                })}
-                <div ref={bottomRef} />
-              </>
-            )}
-          </div>
-
-          {/* Input */}
-          {user && (
-            <form
-              onSubmit={handleSend}
-              className="p-3 bg-white dark:bg-zinc-900 border-t border-slate-200 dark:border-zinc-800 flex items-center gap-2"
-            >
-              <input
-                type="text"
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                placeholder="Type your message..."
-                className="flex-1 rounded-xl bg-slate-100 dark:bg-zinc-800 border border-transparent focus:border-indigo-500/50 px-3.5 py-2 text-sm text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-zinc-500 focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={!input.trim() || sending}
-                className="p-2.5 rounded-xl bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-50 transition-colors"
-                aria-label="Send message"
-              >
-                {sending ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
-              </button>
-            </form>
+                  </div>
+                );
+              })}
+              <div ref={bottomRef} />
+            </>
           )}
         </div>
-      )}
 
-      {/* Floating Toggle Button */}
-      <button
-        onClick={() => setIsOpen((prev) => !prev)}
-        className="ml-auto flex items-center gap-2 rounded-full bg-indigo-600 hover:bg-indigo-500 text-white font-medium px-4 py-3.5 shadow-lg shadow-indigo-600/30 transition-all"
-        aria-label="Open support chat"
-      >
-        {isOpen ? <X size={20} /> : <MessageCircle size={20} />}
-        <span className="text-sm hidden sm:inline">Support</span>
-      </button>
+        {/* Input Bar */}
+        <form
+          onSubmit={handleSend}
+          className="p-3.5 bg-white dark:bg-zinc-900 border-t border-slate-200 dark:border-zinc-800 flex items-center gap-2.5"
+        >
+          <input
+            type="text"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            placeholder="Type your message to support..."
+            className="flex-1 rounded-xl bg-slate-100 dark:bg-zinc-800 border border-transparent focus:border-indigo-500/50 px-4 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-zinc-500 focus:outline-none"
+          />
+          <button
+            type="submit"
+            disabled={!input.trim() || sending}
+            className="px-4 py-2.5 rounded-xl bg-indigo-600 text-white font-medium text-sm hover:bg-indigo-500 disabled:opacity-50 transition-colors flex items-center gap-1.5"
+            aria-label="Send message"
+          >
+            {sending ? (
+              <Loader2 size={16} className="animate-spin" />
+            ) : (
+              <>
+                <Send size={16} />
+                <span className="hidden sm:inline">Send</span>
+              </>
+            )}
+          </button>
+        </form>
+      </div>
     </div>
   );
 }
