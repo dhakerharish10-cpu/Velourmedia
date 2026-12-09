@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useStore } from '../lib/store';
 import { supabase } from '../lib/supabase';
 import {
@@ -13,165 +13,247 @@ interface UnifiedTransaction {
   badgeLabel: string;
   grossAmount: number;
   feeAmount: number;
-  netAmount: number; // + for earning, - for withdrawal/chargeback
+  netAmount: number;
   profileName: string;
   linkOrNote: string;
   status?: string;
   date: string;
 }
 
-interface TransactionHistoryProps {
-  onChargebackTotalChange?: (totalDeducted: number) => void;
-}
-
-export function TransactionHistory({ onChargebackTotalChange }: TransactionHistoryProps = {}) {
-  const { profiles } = useStore();
+export function TransactionHistory() {
+  const { user, profile } = useStore();
   const [filter, setFilter] = useState<TxFilter>('all');
   const [items, setItems] = useState<UnifiedTransaction[]>([]);
   const [loading, setLoading] = useState(true);
 
-  const profileKey = useMemo(
-    () => profiles.map((p) => p.id).sort().join(','),
-    [profiles]
-  );
+  const ownerId = user?.id || profile?.id || null;
 
-  useEffect(() => {
-    if (!profiles.length) {
+  const loadTransactions = useCallback(async () => {
+    if (!ownerId) {
       setItems([]);
       setLoading(false);
       return;
     }
 
-    let active = true;
+    setLoading(true);
 
-    const loadTransactions = async () => {
-      setLoading(true);
-      const profileIds = profiles.map((p) => p.id);
-      const profileMap = new Map(profiles.map((p) => [p.id, p]));
+    const { data: ownedProfiles } = await supabase
+      .from('profiles')
+      .select('id, username, display_name')
+      .or(`id.eq.${ownerId},owner_id.eq.${ownerId}`);
 
-      const [contentRes, payoutsRes, chargebacksRes] = await Promise.all([
-        supabase
-          .from('content')
-          .select('id, creator_id, title')
-          .in('creator_id', profileIds),
-        supabase
-          .from('payouts')
-          .select('*')
-          .in('profile_id', profileIds)
-          .order('requested_at', { ascending: false }),
-        supabase
-          .from('chargebacks')
-          .select('*')
-          .in('creator_profile_id', profileIds)
-          .order('created_at', { ascending: false }),
-      ]);
+    const profileMap = new Map<string, { username?: string; display_name?: string }>();
+    const creatorIdSet = new Set<string>([ownerId]);
 
-      const contents = (contentRes.data || []) as Array<{
-        id: string;
-        creator_id: string;
-        title: string;
-      }>;
-      const contentMap = new Map(contents.map((c) => [c.id, c]));
-      const contentIds = contents.map((c) => c.id);
+    if (profile?.id) {
+      creatorIdSet.add(profile.id);
+      profileMap.set(profile.id, {
+        username: profile.username,
+        display_name: profile.display_name || undefined,
+      });
+    }
 
-      let purchasesData: Array<Record<string, unknown>> = [];
-      if (contentIds.length > 0) {
-        const puRes = await supabase
-          .from('purchases')
-          .select('*')
-          .in('content_id', contentIds)
-          .order('created_at', { ascending: false });
-        purchasesData = (puRes.data || []) as Array<Record<string, unknown>>;
+    for (const p of (ownedProfiles || []) as Array<{
+      id: string;
+      username?: string;
+      display_name?: string;
+    }>) {
+      if (p.id) {
+        creatorIdSet.add(p.id);
+        profileMap.set(p.id, {
+          username: p.username,
+          display_name: p.display_name,
+        });
       }
+    }
 
-      const unified: UnifiedTransaction[] = [];
+    const creatorIds = Array.from(creatorIdSet);
 
-      // 1. Earnings (Main + sabhi sub-creators ki sales)
-      for (const pu of purchasesData) {
-        const contentId = pu.content_id as string | undefined;
-        const post = contentId ? contentMap.get(contentId) : undefined;
-        const prof = post ? profileMap.get(post.creator_id) : undefined;
-        const gross = Number(pu.amount_paid || 0);
-        const fee = Number(pu.platform_fee || Math.round(gross * 0.3 * 100) / 100);
-        const net = Number(pu.net_to_creator || Math.round((gross - fee) * 100) / 100);
+    const [contentRes, purchRes, txRes, payoutsRes, chargebacksRes] = await Promise.all([
+      supabase
+        .from('content')
+        .select('id, creator_id, title')
+        .in('creator_id', creatorIds),
+      supabase
+        .from('purchases')
+        .select('id, created_at, amount_paid, platform_fee, net_to_creator, payment_id, status, content:content(id, title, creator_id)')
+        .order('created_at', { ascending: false }),
+      supabase
+        .from('transactions')
+        .select('id, created_at, amount, platform_earnings, creator_earnings, raw_payload, content_id, creator_id, payment_id')
+        .in('creator_id', creatorIds)
+        .order('created_at', { ascending: false }),
+      supabase
+        .from('payouts')
+        .select('*')
+        .in('profile_id', creatorIds)
+        .order('requested_at', { ascending: false }),
+      supabase
+        .from('chargebacks')
+        .select('*')
+        .in('creator_profile_id', creatorIds)
+        .order('created_at', { ascending: false }),
+    ]);
+
+    const contentMap = new Map<string, { title: string; creator_id: string }>();
+    for (const c of (contentRes.data || []) as Array<{ id: string; creator_id: string; title: string }>) {
+      contentMap.set(c.id, { title: c.title, creator_id: c.creator_id });
+    }
+
+    const getProfileLabel = (id?: string) => {
+      if (!id) return 'Creator';
+      const p = profileMap.get(id);
+      return p?.display_name || (p?.username ? `@${p.username}` : 'Creator');
+    };
+
+    const unified: UnifiedTransaction[] = [];
+    const seen = new Set<string>();
+
+    // 1. Earnings from purchases
+    for (const p of (purchRes.data || []) as Array<Record<string, unknown>>) {
+      const content = p.content as Record<string, unknown> | undefined;
+      const contentCreatorId = content?.creator_id as string | undefined;
+      if (!contentCreatorId || !creatorIdSet.has(contentCreatorId)) continue;
+      if (p.status && p.status !== 'active' && p.status !== 'completed') continue;
+
+      const pid = String(p.id);
+      seen.add(pid);
+      if (p.payment_id) seen.add(String(p.payment_id));
+
+      const gross = Number(p.amount_paid || 0);
+      const fee = Number(p.platform_fee || Math.round(gross * 0.3 * 100) / 100);
+      const storedNet = Number(p.net_to_creator);
+      const net =
+        Number.isFinite(storedNet) && storedNet > 0
+          ? storedNet
+          : Math.round((gross - fee) * 100) / 100;
+
+      unified.push({
+        id: `sale-${pid}`,
+        type: 'earning',
+        badgeLabel: 'Sale',
+        grossAmount: gross,
+        feeAmount: fee,
+        netAmount: net,
+        profileName: getProfileLabel(contentCreatorId),
+        linkOrNote: (content?.title as string) || 'Unlocked Post',
+        date: String(p.created_at),
+      });
+    }
+
+    // 2. Earnings from transactions fallback (deduped)
+    for (const t of (txRes.data || []) as Array<Record<string, unknown>>) {
+      const tid = String(t.id);
+      const raw = t.raw_payload as Record<string, unknown> | undefined;
+      const rawData = raw?.data as Record<string, unknown> | undefined;
+      const paymentId = (t.payment_id as string) || (rawData?.id ? String(rawData.id) : null);
+
+      if (seen.has(tid) || (paymentId && seen.has(paymentId))) continue;
+      seen.add(tid);
+      if (paymentId) seen.add(paymentId);
+
+      let gross = Number(t.amount || 0);
+      let fee = Number(t.platform_earnings || 0);
+      let net = Number(t.creator_earnings || 0);
+
+      if (gross === 0 || (fee === 0 && net === 0)) {
+        const netAmount = rawData ? Number(rawData.net_amount || 0) : 0;
+        const initialPrice = rawData ? Number(rawData.initial_price || 0) : 0;
+        if (netAmount > 0) gross = netAmount;
+        else if (initialPrice > 0) gross = initialPrice;
+        if (fee === 0) fee = Math.round(gross * 0.3 * 100) / 100;
+        if (net === 0) net = Math.round(gross * 0.7 * 100) / 100;
+      }
+      if (gross <= 0) continue;
+
+      const contentInfo = t.content_id ? contentMap.get(String(t.content_id)) : undefined;
+      const cId = (t.creator_id as string) || contentInfo?.creator_id;
+
+      unified.push({
+        id: `tx-${tid}`,
+        type: 'earning',
+        badgeLabel: 'Sale',
+        grossAmount: gross,
+        feeAmount: fee,
+        netAmount: net,
+        profileName: getProfileLabel(cId),
+        linkOrNote: contentInfo?.title || (rawData?.title as string) || 'Unlocked Post',
+        date: String(t.created_at),
+      });
+    }
+
+    // 3. Withdrawals
+    for (const pa of (payoutsRes.data || []) as Array<Record<string, unknown>>) {
+      const amt = Number(pa.amount_usd || 0);
+      const status = String(pa.status || 'pending');
+      const withdrawFee = Number(pa.fee_usd || 0);
+
+      unified.push({
+        id: `payout-${String(pa.id)}`,
+        type: 'withdrawal',
+        badgeLabel: status === 'paid' ? 'Withdrawal • Paid' : `Withdrawal • ${status}`,
+        grossAmount: amt,
+        feeAmount: withdrawFee,
+        netAmount: -amt,
+        profileName: getProfileLabel(String(pa.profile_id)),
+        linkOrNote: `Payout (${status})`,
+        status,
+        date: String(pa.requested_at || pa.created_at),
+      });
+    }
+
+    // 4. Chargebacks / Disputes / Refunds
+    if (!chargebacksRes.error && chargebacksRes.data) {
+      for (const cb of chargebacksRes.data as Array<Record<string, unknown>>) {
+        const gross = Number(cb.gross_amount || 0);
+        const fee = Number(cb.fee_amount || 0);
+        const deducted = Number(cb.deducted_amount || gross);
+        const status = String(cb.status || 'deducted');
+        const isWon = status === 'won';
 
         unified.push({
-          id: `sale-${String(pu.id)}`,
-          type: 'earning',
-          badgeLabel: 'Sale',
+          id: `cb-${String(cb.id)}`,
+          type: 'chargeback',
+          badgeLabel:
+            status === 'refunded'
+              ? 'Refund'
+              : status === 'won'
+              ? 'Dispute Won'
+              : 'Chargeback',
           grossAmount: gross,
           feeAmount: fee,
-          netAmount: net,
-          profileName: prof?.display_name || (prof?.username ? `@${prof.username}` : 'Creator'),
-          linkOrNote: post?.title || 'Unlocked Post',
-          date: String(pu.created_at),
-        });
-      }
-
-      // 2. Withdrawals
-      for (const pa of (payoutsRes.data || []) as Array<Record<string, unknown>>) {
-        const prof = profileMap.get(String(pa.profile_id));
-        const amt = Number(pa.amount_usd || 0);
-        const status = String(pa.status || 'pending');
-        const withdrawFee = Number(pa.fee_usd || 0);
-
-        unified.push({
-          id: `payout-${String(pa.id)}`,
-          type: 'withdrawal',
-          badgeLabel: status === 'paid' ? 'Withdrawal • Paid' : `Withdrawal • ${status}`,
-          grossAmount: amt,
-          feeAmount: withdrawFee,
-          netAmount: -amt,
-          profileName: prof?.display_name || (prof?.username ? `@${prof.username}` : 'Creator'),
-          linkOrNote: `Payout (${status})`,
+          netAmount: isWon ? 0 : -deducted,
+          profileName: getProfileLabel(String(cb.creator_profile_id)),
+          linkOrNote: `${cb.post_title ? `${String(cb.post_title)} • ` : ''}${String(cb.reason || 'Dispute / Refund')}`,
           status,
-          date: String(pa.requested_at || pa.created_at),
+          date: String(cb.created_at),
         });
       }
+    }
 
-      // 3. Chargebacks / Disputes
-      let totalChargebackDeducted = 0;
-      if (!chargebacksRes.error && chargebacksRes.data) {
-        for (const cb of chargebacksRes.data as Array<Record<string, unknown>>) {
-          const prof = profileMap.get(String(cb.creator_profile_id));
-          const gross = Number(cb.gross_amount || 0);
-          const fee = Number(cb.fee_amount || 0);
-          const deducted = Number(cb.deducted_amount || gross);
-          const status = String(cb.status || 'deducted');
+    unified.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    setItems(unified);
+    setLoading(false);
+  }, [ownerId, profile?.id, profile?.username, profile?.display_name]);
 
-          if (status === 'deducted' || status === 'refunded') {
-            totalChargebackDeducted += deducted;
-          }
-
-          unified.push({
-            id: `cb-${String(cb.id)}`,
-            type: 'chargeback',
-            badgeLabel: status === 'refunded' ? 'Refund' : 'Chargeback',
-            grossAmount: gross,
-            feeAmount: fee,
-            netAmount: -deducted,
-            profileName: prof?.display_name || (prof?.username ? `@${prof.username}` : 'Creator'),
-            linkOrNote: String(cb.post_title || cb.reason || 'Dispute / Refund'),
-            status,
-            date: String(cb.created_at),
-          });
-        }
-      }
-
-      unified.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-
-      if (!active) return;
-      setItems(unified);
-      onChargebackTotalChange?.(totalChargebackDeducted);
-      setLoading(false);
-    };
-
+  useEffect(() => {
     loadTransactions();
+  }, [loadTransactions]);
+
+  useEffect(() => {
+    if (!ownerId) return;
+    const channel = supabase
+      .channel(`tx-history-realtime-${ownerId}`)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'purchases' }, () => loadTransactions())
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'transactions' }, () => loadTransactions())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'payouts' }, () => loadTransactions())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'chargebacks' }, () => loadTransactions())
+      .subscribe();
 
     return () => {
-      active = false;
+      supabase.removeChannel(channel);
     };
-  }, [profileKey, profiles, onChargebackTotalChange]);
+  }, [ownerId, loadTransactions]);
 
   const counts = useMemo(() => ({
     all: items.length,
@@ -206,13 +288,11 @@ export function TransactionHistory({ onChargebackTotalChange }: TransactionHisto
 
   return (
     <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-4 sm:p-5 shadow-sm">
-      <div className="flex items-center justify-between mb-4">
-        <div>
-          <h2 className="text-lg font-bold text-slate-900 dark:text-white">Transactions</h2>
-          <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-            All earnings, withdrawals & chargebacks across your main and sub-creator profiles
-          </p>
-        </div>
+      <div className="mb-4">
+        <h2 className="text-lg font-bold text-slate-900 dark:text-white">Transactions</h2>
+        <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+          All sales, withdrawals & chargebacks across your main and sub-creator profiles.
+        </p>
       </div>
 
       {/* Filter Pills */}
@@ -236,7 +316,7 @@ export function TransactionHistory({ onChargebackTotalChange }: TransactionHisto
               {tab.label}
               {counts[tab.id] > 0 && (
                 <span
-                  className={`text-[11px] px-1.5 py-0.2 rounded-full font-semibold ${
+                  className={`text-[11px] px-1.5 py-0.5 rounded-full font-semibold ${
                     active
                       ? 'bg-white/20 text-white'
                       : isCbAlert
@@ -252,7 +332,6 @@ export function TransactionHistory({ onChargebackTotalChange }: TransactionHisto
         })}
       </div>
 
-      {/* Transaction Cards */}
       {loading ? (
         <div className="py-12 flex items-center justify-center">
           <Loader2 size={24} className="animate-spin text-indigo-500" />
@@ -265,12 +344,12 @@ export function TransactionHistory({ onChargebackTotalChange }: TransactionHisto
           </p>
           <p className="text-xs text-slate-400 dark:text-zinc-500 mt-1">
             {filter === 'chargeback'
-              ? 'Great news — koi dispute ya chargeback nahi laga hai.'
-              : 'Sales, payouts aur chargebacks yahan real-time show honge.'}
+              ? 'No disputes or chargebacks on your account.'
+              : 'Sales, payouts, and chargebacks across all profiles will show up here.'}
           </p>
         </div>
       ) : (
-        <div className="space-y-3">
+        <div className="space-y-3 max-h-[540px] overflow-y-auto pr-1">
           {filteredItems.map((tx) => {
             const isEarning = tx.type === 'earning';
             const isChargeback = tx.type === 'chargeback';
@@ -284,7 +363,6 @@ export function TransactionHistory({ onChargebackTotalChange }: TransactionHisto
                     : 'bg-slate-50/70 dark:bg-zinc-950/50 border-slate-200/80 dark:border-zinc-800'
                 }`}
               >
-                {/* Top Row: Badge + Net Amount */}
                 <div className="flex items-center justify-between gap-2 mb-3">
                   <span
                     className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold ${
@@ -314,13 +392,14 @@ export function TransactionHistory({ onChargebackTotalChange }: TransactionHisto
                         : 'text-slate-900 dark:text-white'
                     }`}
                   >
-                    {tx.netAmount >= 0
+                    {tx.netAmount > 0
                       ? `+$${tx.netAmount.toFixed(2)}`
-                      : `-$${Math.abs(tx.netAmount).toFixed(2)}`}
+                      : tx.netAmount < 0
+                      ? `-$${Math.abs(tx.netAmount).toFixed(2)}`
+                      : '$0.00'}
                   </span>
                 </div>
 
-                {/* Details Grid (2 columns like reference UI) */}
                 <div className="grid grid-cols-2 gap-x-4 gap-y-2.5 text-sm">
                   <div>
                     <p className="text-[11px] text-slate-400 dark:text-zinc-500">Amount</p>
