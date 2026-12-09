@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useStore } from '../lib/store';
 import { supabase } from '../lib/supabase';
+import { TransactionHistory } from '../components/TransactionHistory';
 import {
   DollarSign, Package, TrendingUp, Link2, Trash2, Eye, Copy, Check, Crown, Plus,
   Lock, Unlock, Copy as Duplicate, Power, Wallet, type LucideIcon,
@@ -15,7 +16,25 @@ interface OverallSale {
   net: number;
 }
 
-function MetricCard({ icon: Icon, label, value, accent }: { icon: LucideIcon; label: string; value: string; accent?: boolean }) {
+interface OverallChargeback {
+  id: string;
+  date: string;
+  deducted: number;
+}
+
+function MetricCard({
+  icon: Icon,
+  label,
+  value,
+  sublabel,
+  accent,
+}: {
+  icon: LucideIcon;
+  label: string;
+  value: string;
+  sublabel?: string;
+  accent?: boolean;
+}) {
   return (
     <div className={`rounded-2xl border p-5 transition-all hover:scale-[1.02] ${accent ? 'border-transparent bg-gradient-brand-card shadow-lg shadow-indigo-600/20' : 'border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-sm'}`}>
       <div className="flex items-center justify-between mb-3">
@@ -25,6 +44,11 @@ function MetricCard({ icon: Icon, label, value, accent }: { icon: LucideIcon; la
       </div>
       <p className={`text-2xl font-bold ${accent ? 'text-white' : 'text-slate-900 dark:text-white'}`}>{value}</p>
       <p className={`text-xs mt-1 ${accent ? 'text-indigo-100' : 'text-slate-500 dark:text-zinc-400'}`}>{label}</p>
+      {sublabel && (
+        <p className={`text-[11px] mt-1 font-medium ${accent ? 'text-rose-200' : 'text-rose-500 dark:text-rose-400'}`}>
+          {sublabel}
+        </p>
+      )}
     </div>
   );
 }
@@ -38,6 +62,7 @@ export function DashboardHome({ onNavigate }: { onNavigate: (path: string) => vo
   const [copiedProfile, setCopiedProfile] = useState(false);
   const [timeFilter, setTimeFilter] = useState<TimeFilter>('Lifetime');
   const [overallSales, setOverallSales] = useState<OverallSale[]>([]);
+  const [overallChargebacks, setOverallChargebacks] = useState<OverallChargeback[]>([]);
   const [overallViews, setOverallViews] = useState(0);
   const [overallLinks, setOverallLinks] = useState(0);
 
@@ -58,7 +83,7 @@ export function DashboardHome({ onNavigate }: { onNavigate: (path: string) => vo
     }
     const creatorIds = Array.from(creatorIdSet);
 
-    const [contentRes, purchRes, txRes] = await Promise.all([
+    const [contentRes, purchRes, txRes, cbRes] = await Promise.all([
       supabase
         .from('content')
         .select('id, views_count, creator_id')
@@ -70,6 +95,10 @@ export function DashboardHome({ onNavigate }: { onNavigate: (path: string) => vo
         .from('transactions')
         .select('id, created_at, amount, creator_earnings, raw_payload, creator_id')
         .in('creator_id', creatorIds),
+      supabase
+        .from('chargebacks')
+        .select('id, created_at, deducted_amount, status')
+        .in('creator_profile_id', creatorIds),
     ]);
 
     const contentRows = (contentRes.data || []) as Array<{ id: string; views_count?: number }>;
@@ -119,7 +148,21 @@ export function DashboardHome({ onNavigate }: { onNavigate: (path: string) => vo
       salesList.push({ id: tid, date: String(t.created_at), gross, net });
     }
 
+    const cbList: OverallChargeback[] = [];
+    if (!cbRes.error && cbRes.data) {
+      for (const cb of cbRes.data as Array<Record<string, unknown>>) {
+        const status = String(cb.status || 'deducted');
+        if (status !== 'deducted' && status !== 'refunded') continue;
+        cbList.push({
+          id: String(cb.id),
+          date: String(cb.created_at),
+          deducted: Number(cb.deducted_amount || 0),
+        });
+      }
+    }
+
     setOverallSales(salesList);
+    setOverallChargebacks(cbList);
   }, [ownerId, profile?.id]);
 
   useEffect(() => {
@@ -134,6 +177,9 @@ export function DashboardHome({ onNavigate }: { onNavigate: (path: string) => vo
         loadOverallStats();
       })
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'transactions' }, () => {
+        loadOverallStats();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'chargebacks' }, () => {
         loadOverallStats();
       })
       .subscribe();
@@ -208,16 +254,21 @@ export function DashboardHome({ onNavigate }: { onNavigate: (path: string) => vo
   }
 
   const now = Date.now();
-  const filteredSales = overallSales.filter((s) => {
+  const matchesFilter = (dateStr: string) => {
     if (timeFilter === 'Lifetime') return true;
-    const t = new Date(s.date).getTime();
+    const t = new Date(dateStr).getTime();
     if (timeFilter === 'Today') return now - t <= 24 * 60 * 60 * 1000;
     if (timeFilter === '7D') return now - t <= 7 * 24 * 60 * 60 * 1000;
     if (timeFilter === '30D') return now - t <= 30 * 24 * 60 * 60 * 1000;
     return true;
-  });
+  };
 
-  const netRevenue = Math.round(filteredSales.reduce((sum, s) => sum + s.net, 0) * 100) / 100;
+  const filteredSales = overallSales.filter((s) => matchesFilter(s.date));
+  const filteredChargebacks = overallChargebacks.filter((cb) => matchesFilter(cb.date));
+
+  const salesNet = filteredSales.reduce((sum, s) => sum + s.net, 0);
+  const chargebackTotal = Math.round(filteredChargebacks.reduce((sum, cb) => sum + cb.deducted, 0) * 100) / 100;
+  const netRevenue = Math.round((salesNet - chargebackTotal) * 100) / 100;
   const totalSales = filteredSales.length;
   const totalPosts = myContent.length;
   const profileLink = profile?.username ? getProfileLink(profile.username) : '';
@@ -267,24 +318,20 @@ export function DashboardHome({ onNavigate }: { onNavigate: (path: string) => vo
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <MetricCard icon={Wallet} label="NET EARNINGS (70%)" value={`$${netRevenue.toFixed(2)}`} accent />
+        <MetricCard
+          icon={Wallet}
+          label="NET EARNINGS (70%)"
+          value={`${netRevenue < 0 ? '-' : ''}$${Math.abs(netRevenue).toFixed(2)}`}
+          sublabel={chargebackTotal > 0 ? `-$${chargebackTotal.toFixed(2)} chargebacks` : undefined}
+          accent
+        />
         <MetricCard icon={DollarSign} label="SALES" value={totalSales.toString()} />
         <MetricCard icon={Eye} label="TOTAL VIEWS" value={overallViews.toString()} />
         <MetricCard icon={Link2} label="TOTAL LINKS" value={overallLinks.toString()} />
       </div>
 
-      <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-6 shadow-sm">
-        <h3 className="text-base font-semibold text-slate-900 dark:text-white mb-4">Earnings Over Time</h3>
-        <div className="flex flex-col items-center justify-center py-16 text-center">
-          <div className="w-20 h-20 rounded-full bg-slate-50 dark:bg-zinc-800 border border-slate-100 dark:border-zinc-700 flex items-center justify-center mb-4">
-            <TrendingUp size={32} className="text-slate-300 dark:text-zinc-600" />
-          </div>
-          <p className="text-sm font-medium text-slate-400 dark:text-zinc-500">
-            {totalSales > 0 ? `${totalSales} sales ($${netRevenue.toFixed(2)} net)` : 'No earnings data yet'}
-          </p>
-          <p className="text-xs text-slate-400 dark:text-zinc-500 mt-1">Overall performance across all creator profiles.</p>
-        </div>
-      </div>
+      {/* Transaction History + Chargebacks (replaces Earnings Over Time) */}
+      <TransactionHistory />
 
       {profileLink && (
         <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-5 shadow-sm">
