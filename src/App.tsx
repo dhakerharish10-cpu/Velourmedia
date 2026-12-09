@@ -3,6 +3,7 @@ import { StoreProvider, useStore, isAdminEmailCheck } from './lib/store';
 import { useHashRoute, parseRoute } from './lib/router';
 import { ToastContainer } from './components/Toast';
 import { AuthModal } from './components/AuthModal';
+import { SupportChat } from './components/SupportChat';
 import { ProfileEditModal } from './components/ProfileEditModal';
 import { UploadModal } from './components/UploadModal';
 import { PersonaSwitcher } from './components/PersonaSwitcher';
@@ -78,6 +79,7 @@ function Router() {
         <Landing onNavigate={navigate} />
         <ToastContainer />
         <AuthModal onNavigate={navigate} />
+        <SupportChat />
         <ProfileEditModal />
         <UploadModal />
         <PersonaSwitcher />
@@ -93,6 +95,7 @@ function Router() {
     return (
       <>
         <SupportPage onNavigate={navigate} />
+        <SupportChat />
         <ToastContainer />
       </>
     );
@@ -202,6 +205,7 @@ function Router() {
         <Landing onNavigate={navigate} />
         <ToastContainer />
         <AuthModal onNavigate={navigate} />
+        <SupportChat />
       </>
     );
   }
@@ -213,6 +217,7 @@ function Router() {
         <PurchaseLibrary onNavigate={navigate} />
         <ToastContainer />
         <AuthModal onNavigate={navigate} />
+        <SupportChat />
       </>
     );
   }
@@ -237,6 +242,7 @@ function Router() {
         <Landing onNavigate={navigate} />
         <ToastContainer />
         <AuthModal onNavigate={navigate} />
+        <SupportChat />
       </>
     );
   }
@@ -299,6 +305,7 @@ function Router() {
 
       <ToastContainer />
       <AuthModal onNavigate={navigate} />
+      {!isAdmin && <SupportChat />}
       <ProfileEditModal />
       <UploadModal />
       <PersonaSwitcher />
