@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { supabase } from '../lib/supabase';
 import type { Content } from '../lib/types';
 import { useStore } from '../lib/store';
+import { VerifiedBadge } from './verifiedbadge/VerifiedBadge';
 import { ImageIcon, Video, Lock, Layers } from 'lucide-react';
 
 interface ContentCardProps {
@@ -131,9 +132,12 @@ export function ContentCard({ content, onNavigate }: ContentCardProps) {
 
       <div className="p-3">
         <p className="text-sm font-medium text-slate-900 dark:text-white truncate">{content.title}</p>
-        <p className="text-xs text-slate-500 dark:text-zinc-500 mt-0.5">
-          by {content.creator?.display_name || content.creator?.username || 'Unknown'}
-        </p>
+        <div className="flex items-center gap-1 text-xs text-slate-500 dark:text-zinc-500 mt-0.5">
+          <span className="truncate">
+            by {content.creator?.display_name || content.creator?.username || 'Unknown'}
+          </span>
+          {content.creator && <VerifiedBadge size={13} />}
+        </div>
         <div className="flex items-center justify-between mt-2">
           <div className="flex items-center gap-1 text-xs">
             {content.media_type === 'image'
