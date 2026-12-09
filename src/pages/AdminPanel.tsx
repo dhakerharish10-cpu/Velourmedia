@@ -3,11 +3,12 @@ import { useStore } from '../lib/store';
 import { supabase } from '../lib/supabase';
 import { Navbar } from '../components/Navbar';
 import { AuthModal } from '../components/AuthModal';
+import { AdminSupportInbox } from '../components/AdminSupportInbox';
 import type { Profile, Content, Purchase, Payout, BankDetails, ContentReport } from '../lib/types';
 import {
   Shield, Users, DollarSign, ArrowLeft, Percent, Save, TrendingUp, Wallet,
   CheckCircle, XCircle, Clock, Ban, Power, Eye, EyeOff, Trash2, FileCheck,
-  Banknote, Bitcoin, Flag, Receipt, SlidersHorizontal, RefreshCw,
+  Banknote, Bitcoin, Flag, Receipt, SlidersHorizontal, RefreshCw, MessageSquare,
 } from 'lucide-react';
 import { syncWhopPayments } from '../lib/whop';
 import { DmcaTab } from '../components/admin/DmcaTab';
@@ -24,7 +25,17 @@ interface AdminStats {
   pending_payouts_count: number;
 }
 
-type Tab = 'overview' | 'kyc' | 'payouts' | 'creators' | 'content' | 'dmca' | 'transactions' | 'security' | 'sales';
+type Tab =
+  | 'overview'
+  | 'support'
+  | 'kyc'
+  | 'payouts'
+  | 'creators'
+  | 'content'
+  | 'dmca'
+  | 'transactions'
+  | 'security'
+  | 'sales';
 type CreatorFilter = 'creators' | 'buyers' | 'all';
 
 interface AdminPanelProps {
@@ -40,6 +51,7 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
   const [payouts, setPayouts] = useState<(Payout & { profile?: Profile })[]>([]);
   const [reports, setReports] = useState<ContentReport[]>([]);
   const [bankDetailsMap, setBankDetailsMap] = useState<Record<string, BankDetails>>({});
+  const [unreadSupportCount, setUnreadSupportCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<Tab>('overview');
   const [creatorFilter, setCreatorFilter] = useState<CreatorFilter>('creators');
@@ -51,6 +63,16 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
   useEffect(() => {
     setFeeInput(String(platformSettings?.platform_fee_percent ?? 30));
   }, [platformSettings]);
+
+  const loadUnreadSupportCount = useCallback(async () => {
+    const { count } = await supabase
+      .from('support_messages')
+      .select('id', { count: 'exact', head: true })
+      .eq('sender_role', 'user')
+      .eq('is_read', false);
+
+    setUnreadSupportCount(count || 0);
+  }, []);
 
   const loadData = useCallback(async () => {
     const [pRes, cRes, puRes, txRes, paRes, bdRes, crRes] = await Promise.all([
@@ -100,6 +122,8 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
     setPayouts(rawPayouts);
     setBankDetailsMap(bdMap);
     setReports(rawReports);
+
+    await loadUnreadSupportCount();
 
     // Compute accurate Overview stats from merged purchases + transactions
     const seenPaymentIds = new Set<string>();
@@ -158,7 +182,7 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
       pending_kyc_count: pendingKyc,
       pending_payouts_count: pendingPayoutsCount,
     });
-  }, []);
+  }, [loadUnreadSupportCount]);
 
   const hasAdminAccess = !!profile?.is_admin || isAdminEmail;
 
@@ -186,11 +210,14 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'purchases' }, () => {
         loadData();
       })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'support_messages' }, () => {
+        loadUnreadSupportCount();
+      })
       .subscribe();
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [hasAdminAccess, loadData]);
+  }, [hasAdminAccess, loadData, loadUnreadSupportCount]);
 
   const [autoSynced, setAutoSynced] = useState(false);
   useEffect(() => {
@@ -356,6 +383,7 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
 
   const tabs: { id: Tab; label: string; icon: typeof Shield }[] = [
     { id: 'overview', label: 'Overview', icon: TrendingUp },
+    { id: 'support', label: 'Support Chats', icon: MessageSquare },
     { id: 'sales', label: 'Sales Management', icon: SlidersHorizontal },
     { id: 'transactions', label: 'Transactions', icon: Receipt },
     { id: 'kyc', label: 'KYC Review', icon: FileCheck },
@@ -397,6 +425,11 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
             >
               <tab.icon size={15} />
               {tab.label}
+              {tab.id === 'support' && unreadSupportCount > 0 ? (
+                <span className={`ml-1 px-1.5 py-0.5 rounded-full text-xs font-bold ${activeTab === tab.id ? 'bg-white/20 text-white' : 'bg-emerald-100 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-400'}`}>
+                  {unreadSupportCount}
+                </span>
+              ) : null}
               {tab.id === 'kyc' && stats?.pending_kyc_count ? (
                 <span className={`ml-1 px-1.5 py-0.5 rounded-full text-xs font-bold ${activeTab === tab.id ? 'bg-white/20' : 'bg-amber-100 text-amber-600'}`}>{stats.pending_kyc_count}</span>
               ) : null}
@@ -414,6 +447,11 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
           <div className="py-20 text-center text-slate-400 dark:text-zinc-500">Loading...</div>
         ) : (
           <>
+            {/* ============ SUPPORT CHATS ============ */}
+            {activeTab === 'support' && (
+              <AdminSupportInbox />
+            )}
+
             {/* ============ OVERVIEW ============ */}
             {activeTab === 'overview' && (
               <div className="space-y-6">
