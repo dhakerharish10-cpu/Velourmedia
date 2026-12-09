@@ -3,6 +3,7 @@ import { useStore } from '../lib/store';
 import { supabase } from '../lib/supabase';
 import { Navbar } from '../components/Navbar';
 import { AuthModal } from '../components/AuthModal';
+import { BuyerChatWidget } from '../components/BuyerChatWidget';
 import { VerifiedBadge } from '../components/verifiedbadge/VerifiedBadge';
 import type { Content, ContentMedia } from '../lib/types';
 import {
@@ -651,6 +652,12 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
           </div>
         )}
       </div>
+
+      <BuyerChatWidget
+        contentId={content?.id}
+        contentTitle={content?.title}
+        onOpenSupportPage={() => onNavigate('support')}
+      />
     </div>
   );
 }
