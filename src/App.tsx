@@ -76,7 +76,10 @@ function Router() {
   }, [user?.id, isAdmin, route, checkUnreadSupport]);
 
   const { segments } = parseRoute(route);
-  const atRoot = segments.length === 0;
+  const isAuthCallbackHash = route.includes('access_token=') || route.includes('refresh_token=');
+  const isRecoveryHash = route.includes('type=recovery');
+  const atRoot = segments.length === 0 || (isAuthCallbackHash && !isRecoveryHash);
+
   // Pages visitors can open without an account. They load on their own and never wait for auth.
   const PUBLIC_ROUTES = ['u', 'l', 'c', 'access', 'payment', 'support', 'contact', 'legal', 'terms', 'privacy', 'refund', 'refund-policy', 'complaints'];
   const isPublicRoute = PUBLIC_ROUTES.includes(segments[0] ?? '');
@@ -364,4 +367,3 @@ export default function App() {
     </StoreProvider>
   );
 }
-
