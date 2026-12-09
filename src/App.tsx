@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { StoreProvider, useStore, isAdminEmailCheck } from './lib/store';
 import { useHashRoute, parseRoute } from './lib/router';
+import { supabase } from './lib/supabase';
 import { ToastContainer } from './components/Toast';
-import { AuthModal } from './components/AuthModal';
+import { AuthModal, PasswordRecoveryModal } from './components/AuthModal';
 import { SupportChat } from './components/SupportChat';
 import { ProfileEditModal } from './components/ProfileEditModal';
 import { UploadModal } from './components/UploadModal';
@@ -32,6 +33,47 @@ function Router() {
   const { loading, isRedirecting, user } = useStore();
   const isAdmin = user ? isAdminEmailCheck(user.email) : false;
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [hasUnreadSupport, setHasUnreadSupport] = useState(false);
+
+  const checkUnreadSupport = useCallback(async () => {
+    if (!user?.id || isAdmin) {
+      setHasUnreadSupport(false);
+      return;
+    }
+    const { count } = await supabase
+      .from('support_messages')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', user.id)
+      .eq('sender_role', 'admin')
+      .eq('is_read', false);
+
+    setHasUnreadSupport((count || 0) > 0);
+  }, [user?.id, isAdmin]);
+
+  useEffect(() => {
+    checkUnreadSupport();
+    if (!user?.id || isAdmin) return;
+
+    const channel = supabase
+      .channel(`app-support-dot-${user.id}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'support_messages',
+          filter: `user_id=eq.${user.id}`,
+        },
+        () => {
+          checkUnreadSupport();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [user?.id, isAdmin, route, checkUnreadSupport]);
 
   const { segments } = parseRoute(route);
   const atRoot = segments.length === 0;
@@ -79,7 +121,6 @@ function Router() {
         <Landing onNavigate={navigate} />
         <ToastContainer />
         <AuthModal onNavigate={navigate} />
-        <SupportChat />
         <ProfileEditModal />
         <UploadModal />
         <PersonaSwitcher />
@@ -95,7 +136,6 @@ function Router() {
     return (
       <>
         <SupportPage onNavigate={navigate} />
-        <SupportChat />
         <ToastContainer />
       </>
     );
@@ -193,6 +233,7 @@ function Router() {
     first !== 'dashboard' &&
     first !== 'home' &&
     first !== 'wallet' &&
+    first !== 'support-chat' &&
     first !== 'kyc' &&
     first !== 'refer' &&
     first !== 'settings' &&
@@ -205,7 +246,6 @@ function Router() {
         <Landing onNavigate={navigate} />
         <ToastContainer />
         <AuthModal onNavigate={navigate} />
-        <SupportChat />
       </>
     );
   }
@@ -217,17 +257,17 @@ function Router() {
         <PurchaseLibrary onNavigate={navigate} />
         <ToastContainer />
         <AuthModal onNavigate={navigate} />
-        <SupportChat />
       </>
     );
   }
 
   // Sidebar app routes (require auth)
-  const sidebarRoutes: AppRoute[] = ['home', 'wallet', 'kyc', 'refer', 'settings'];
+  const sidebarRoutes: AppRoute[] = ['home', 'wallet', 'support-chat', 'kyc', 'refer', 'settings'];
   let currentRoute: AppRoute = 'home';
 
   if (first === 'dashboard' || first === 'home') currentRoute = 'home';
   else if (first === 'wallet') currentRoute = 'wallet';
+  else if (first === 'support-chat') currentRoute = 'support-chat';
   else if (first === 'kyc') currentRoute = 'kyc';
   else if (first === 'refer') currentRoute = 'refer';
   else if (first === 'settings') currentRoute = 'settings';
@@ -242,7 +282,6 @@ function Router() {
         <Landing onNavigate={navigate} />
         <ToastContainer />
         <AuthModal onNavigate={navigate} />
-        <SupportChat />
       </>
     );
   }
@@ -276,9 +315,12 @@ function Router() {
           <header className="lg:hidden sticky top-0 z-40 h-14 glass border-b border-slate-200 dark:border-zinc-800 flex items-center px-4 gap-3">
             <button
               onClick={() => setSidebarOpen(true)}
-              className="p-2 rounded-lg text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800"
+              className="relative p-2 rounded-lg text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800"
             >
               <Menu size={20} />
+              {hasUnreadSupport && (
+                <span className="absolute top-1.5 right-1.5 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-zinc-950" />
+              )}
             </button>
             <span className="font-bold text-slate-900 dark:text-white">Velour</span>
           </header>
@@ -296,6 +338,7 @@ function Router() {
               <DashboardHome onNavigate={navigate} />
             ))}
             {currentRoute === 'wallet' && <WalletPage />}
+            {currentRoute === 'support-chat' && <SupportChat />}
             {currentRoute === 'kyc' && <KycPage />}
             {currentRoute === 'refer' && <ReferEarnPage />}
             {currentRoute === 'settings' && <SettingsPage />}
@@ -305,7 +348,6 @@ function Router() {
 
       <ToastContainer />
       <AuthModal onNavigate={navigate} />
-      {!isAdmin && <SupportChat />}
       <ProfileEditModal />
       <UploadModal />
       <PersonaSwitcher />
@@ -318,6 +360,8 @@ export default function App() {
   return (
     <StoreProvider>
       <Router />
+      <PasswordRecoveryModal />
     </StoreProvider>
   );
 }
+
