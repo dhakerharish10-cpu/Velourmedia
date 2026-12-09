@@ -38,7 +38,7 @@ class WithdrawErrorBoundary extends Component<{ children: ReactNode }, { error: 
   }
 }
 
-type FilterPill = 'All' | 'Earning' | 'Withdrawal';
+type FilterPill = 'All' | 'Earning' | 'Withdrawal' | 'Chargeback';
 
 interface SaleRow {
   id: string;
@@ -46,6 +46,14 @@ interface SaleRow {
   title: string | null;
   amount: number;
   creator_earnings: number;
+}
+
+interface ChargebackRow {
+  id: string;
+  date: string;
+  title: string;
+  deducted: number;
+  status: string;
 }
 
 interface WhopWalletState {
@@ -61,7 +69,9 @@ export function WalletPage() {
   const { user, profile, payouts, addToast } = useStore();
   const [filter, setFilter] = useState<FilterPill>('All');
   const [sales, setSales] = useState<SaleRow[]>([]);
+  const [chargebacks, setChargebacks] = useState<ChargebackRow[]>([]);
   const [lifetimeEarnings, setLifetimeEarnings] = useState(0);
+  const [totalChargebackDeducted, setTotalChargebackDeducted] = useState(0);
 
   const [whopWallet, setWhopWallet] = useState<WhopWalletState | null>(null);
   const [loadingWhop, setLoadingWhop] = useState(true);
@@ -172,7 +182,7 @@ export function WalletPage() {
     }
     const creatorIds = Array.from(creatorIdSet);
 
-    const [txRes, purchRes] = await Promise.all([
+    const [txRes, purchRes, cbRes] = await Promise.all([
       supabase
         .from('transactions')
         .select('id, created_at, amount, raw_payload, content_id, creator_earnings, creator_id')
@@ -181,6 +191,11 @@ export function WalletPage() {
       supabase
         .from('purchases')
         .select('id, created_at, amount_paid, net_to_creator, payment_id, status, content:content(id, title, creator_id)')
+        .order('created_at', { ascending: false }),
+      supabase
+        .from('chargebacks')
+        .select('*')
+        .in('creator_profile_id', creatorIds)
         .order('created_at', { ascending: false }),
     ]);
 
@@ -250,9 +265,32 @@ export function WalletPage() {
       });
     }
 
+    const cbRows: ChargebackRow[] = [];
+    let cbDeducted = 0;
+    if (!cbRes.error && cbRes.data) {
+      for (const cb of cbRes.data as Array<Record<string, unknown>>) {
+        const status = String(cb.status || 'deducted');
+        const deducted = Number(cb.deducted_amount || 0);
+        if (status === 'deducted' || status === 'refunded') {
+          cbDeducted += deducted;
+        }
+        cbRows.push({
+          id: String(cb.id),
+          date: String(cb.created_at),
+          title: `${cb.post_title ? `${String(cb.post_title)} • ` : ''}${String(cb.reason || 'Dispute / Refund')}`,
+          deducted: status === 'won' ? 0 : deducted,
+          status,
+        });
+      }
+    }
+
     merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    const grossCreatorEarnings = merged.reduce((s, r) => s + r.creator_earnings, 0);
+
     setSales(merged);
-    setLifetimeEarnings(Math.round(merged.reduce((s, r) => s + r.creator_earnings, 0) * 100) / 100);
+    setChargebacks(cbRows);
+    setTotalChargebackDeducted(Math.round(cbDeducted * 100) / 100);
+    setLifetimeEarnings(Math.round((grossCreatorEarnings - cbDeducted) * 100) / 100);
   }, [ownerId, profile?.id]);
 
   useEffect(() => {
@@ -269,6 +307,10 @@ export function WalletPage() {
         loadWhopWallet();
       })
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'purchases' }, () => {
+        loadSales();
+        loadWhopWallet();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'chargebacks' }, () => {
         loadSales();
         loadWhopWallet();
       })
@@ -316,11 +358,11 @@ export function WalletPage() {
   const total = whopWallet?.total ?? 0;
   const availablePct = total > 0 ? Math.min(100, Math.round((available / total) * 100)) : 0;
 
-  const filters: FilterPill[] = ['All', 'Earning', 'Withdrawal'];
+  const filters: FilterPill[] = ['All', 'Earning', 'Withdrawal', 'Chargeback'];
 
   const transactions = [
     ...sales.map((s) => ({
-      id: s.id,
+      id: `sale-${s.id}`,
       type: 'Earning' as const,
       amount: s.creator_earnings,
       status: 'success' as const,
@@ -328,14 +370,22 @@ export function WalletPage() {
       title: s.title,
     })),
     ...payouts.map((p) => ({
-      id: p.id,
+      id: `payout-${p.id}`,
       type: 'Withdrawal' as const,
       amount: Number(p.amount_usd),
       status: p.status,
       date: p.requested_at,
       title: null as string | null,
     })),
-  ];
+    ...chargebacks.map((cb) => ({
+      id: `cb-${cb.id}`,
+      type: 'Chargeback' as const,
+      amount: cb.deducted,
+      status: cb.status,
+      date: cb.date,
+      title: cb.title,
+    })),
+  ].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
   const filtered = filter === 'All' ? transactions : transactions.filter((t) => t.type === filter);
 
@@ -479,16 +529,21 @@ export function WalletPage() {
       </div>
 
       {/* Lifetime Earnings Summary */}
-      <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-5 shadow-sm flex items-center justify-between">
+      <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-5 shadow-sm flex items-center justify-between gap-4">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
             Lifetime Earnings (70%)
           </p>
           <p className="text-2xl font-bold text-slate-900 dark:text-white mt-1">
-            ${lifetimeEarnings.toFixed(2)}
+            {lifetimeEarnings < 0 ? '-' : ''}${Math.abs(lifetimeEarnings).toFixed(2)}
           </p>
+          {totalChargebackDeducted > 0 && (
+            <p className="text-xs text-rose-500 dark:text-rose-400 mt-1">
+              Includes -${totalChargebackDeducted.toFixed(2)} in chargebacks / refunds
+            </p>
+          )}
         </div>
-        <span className="text-xs font-medium text-slate-500 dark:text-zinc-400">
+        <span className="text-xs font-medium text-slate-500 dark:text-zinc-400 shrink-0">
           {sales.length} total {sales.length === 1 ? 'sale' : 'sales'}
         </span>
       </div>
@@ -504,13 +559,20 @@ export function WalletPage() {
             <button
               key={f}
               onClick={() => setFilter(f)}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-medium transition-all ${
+              className={`px-3.5 py-1.5 rounded-full text-xs font-medium transition-all flex items-center gap-1.5 ${
                 filter === f
-                  ? 'bg-emerald-600 text-white'
+                  ? f === 'Chargeback'
+                    ? 'bg-rose-600 text-white'
+                    : 'bg-emerald-600 text-white'
                   : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700'
               }`}
             >
               {f}
+              {f === 'Chargeback' && chargebacks.length > 0 && (
+                <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${filter === f ? 'bg-white/20 text-white' : 'bg-rose-100 text-rose-600 dark:bg-rose-500/20 dark:text-rose-400'}`}>
+                  {chargebacks.length}
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -519,7 +581,9 @@ export function WalletPage() {
           <div className="flex flex-col items-center justify-center py-12 text-center">
             <ShoppingBag size={28} className="text-slate-300 dark:text-zinc-600 mb-2" />
             <p className="text-sm text-slate-400 dark:text-zinc-500">
-              No sales yet. Your earnings will appear here in real time.
+              {filter === 'Chargeback'
+                ? 'No chargebacks or refunds on your account.'
+                : 'No sales yet. Your earnings will appear here in real time.'}
             </p>
           </div>
         ) : (
@@ -527,17 +591,23 @@ export function WalletPage() {
             {filtered.map((t) => (
               <div
                 key={t.id}
-                className="flex items-center justify-between rounded-xl border border-slate-100 dark:border-zinc-800 px-4 py-3 hover:bg-slate-50 dark:hover:bg-zinc-800/50 transition-colors"
+                className={`flex items-center justify-between rounded-xl border px-4 py-3 transition-colors ${
+                  t.type === 'Chargeback'
+                    ? 'border-rose-200/80 dark:border-rose-500/25 bg-rose-50/40 dark:bg-rose-950/15'
+                    : 'border-slate-100 dark:border-zinc-800 hover:bg-slate-50 dark:hover:bg-zinc-800/50'
+                }`}
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <span
                     className={`px-2 py-0.5 rounded-full text-xs font-medium shrink-0 ${
                       t.type === 'Withdrawal'
                         ? 'bg-orange-100 text-orange-600 dark:bg-orange-500/10 dark:text-orange-400'
+                        : t.type === 'Chargeback'
+                        ? 'bg-rose-100 text-rose-600 dark:bg-rose-500/20 dark:text-rose-400'
                         : 'bg-emerald-100 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400'
                     }`}
                   >
-                    {t.type}
+                    {t.type === 'Chargeback' && t.status === 'refunded' ? 'Refund' : t.type}
                   </span>
                   <div className="min-w-0">
                     <p className="text-sm text-slate-700 dark:text-zinc-300 truncate">
@@ -551,12 +621,14 @@ export function WalletPage() {
                 <div className="flex items-center gap-3 shrink-0">
                   <span
                     className={`text-sm font-semibold ${
-                      t.type === 'Withdrawal'
+                      t.type === 'Chargeback'
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : t.type === 'Withdrawal'
                         ? 'text-slate-700 dark:text-zinc-300'
                         : 'text-emerald-600 dark:text-emerald-400'
                     }`}
                   >
-                    {t.type === 'Withdrawal' ? '-' : '+'}${t.amount.toFixed(2)}
+                    {t.type === 'Earning' ? '+' : '-'}${t.amount.toFixed(2)}
                   </span>
                 </div>
               </div>
