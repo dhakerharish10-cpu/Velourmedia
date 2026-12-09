@@ -3,8 +3,9 @@ import { supabase } from '../lib/supabase';
 import { Navbar } from '../components/Navbar';
 import { ContentCard } from '../components/ContentCard';
 import { AuthModal } from '../components/AuthModal';
+import { VerifiedBadge } from '../components/verifiedbadge/VerifiedBadge';
 import type { Profile, Content } from '../lib/types';
-import { User as UserIcon, ArrowLeft, BadgeCheck } from 'lucide-react';
+import { User as UserIcon, ArrowLeft } from 'lucide-react';
 
 export type CreatorProfileStatus = 'loading' | 'ready' | 'not_found' | 'error';
 
@@ -164,11 +165,7 @@ export function CreatorProfile({ username, onNavigate }: CreatorProfileProps) {
                   <h1 className="text-xl font-bold text-slate-900 dark:text-white">
                     {creator.display_name || creator.username}
                   </h1>
-                  <BadgeCheck
-                    size={19}
-                    className="shrink-0 text-emerald-500 fill-emerald-500/15"
-                    aria-label="Verified creator"
-                  />
+                  <VerifiedBadge size={19} />
                 </div>
                 <p className="text-sm text-slate-500 dark:text-zinc-400">@{creator.username}</p>
                 {creator.bio && (
@@ -189,7 +186,11 @@ export function CreatorProfile({ username, onNavigate }: CreatorProfileProps) {
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
                 {content.map((item) => (
-                  <ContentCard key={item.id} content={item} onNavigate={onNavigate} />
+                  <ContentCard
+                    key={item.id}
+                    content={{ ...item, creator }}
+                    onNavigate={onNavigate}
+                  />
                 ))}
               </div>
             )}
