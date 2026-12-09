@@ -3,10 +3,11 @@ import { useStore } from '../lib/store';
 import { supabase } from '../lib/supabase';
 import { Navbar } from '../components/Navbar';
 import { AuthModal } from '../components/AuthModal';
+import { VerifiedBadge } from '../components/verifiedbadge/VerifiedBadge';
 import type { Content, ContentMedia } from '../lib/types';
 import {
   ArrowLeft, Lock, Check, Loader2, ImageIcon, Video,
-  ChevronLeft, ChevronRight, BadgeCheck, ArrowRight, Heart,
+  ChevronLeft, ChevronRight, ArrowRight, Heart,
   Shield, Zap, Info,
 } from 'lucide-react';
 
@@ -372,9 +373,10 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
               <h1 className="text-xl font-bold text-slate-900 dark:text-white">{content.title}</h1>
               <button
                 onClick={() => content.creator && onNavigate(`c/${content.creator.username}`)}
-                className="text-sm text-indigo-600 hover:text-indigo-500 mt-1"
+                className="inline-flex items-center gap-1 text-sm text-indigo-600 hover:text-indigo-500 mt-1"
               >
-                by {content.creator?.display_name || content.creator?.username || 'Unknown'}
+                <span>by {content.creator?.display_name || content.creator?.username || 'Unknown'}</span>
+                <VerifiedBadge size={14} />
               </button>
               {content.description && (
                 <p className="text-sm text-slate-600 dark:text-zinc-300 mt-3 leading-relaxed">{content.description}</p>
@@ -563,7 +565,7 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
                     <p className="text-sm font-bold text-white truncate">
                       {content.creator?.display_name || content.creator?.username || 'Unknown'}
                     </p>
-                    <BadgeCheck size={15} className="text-indigo-400 shrink-0" fill="currentColor" />
+                    <VerifiedBadge size={16} />
                   </div>
                   <p className="text-xs text-zinc-500">@{content.creator?.username || 'creator'}</p>
                 </div>
