@@ -1,28 +1,36 @@
 <!DOCTYPE html>
 <html lang="en">
   <head>
+    <script>
+      window.addEventListener('error', (e) => {
+        document.body.innerHTML = '<pre style="color:red;padding:16px;white-space:pre-wrap;font-size:13px">ERROR: ' + (e.error?.stack || e.message) + '</pre>';
+      });
+      window.addEventListener('unhandledrejection', (e) => {
+        document.body.innerHTML = '<pre style="color:red;padding:16px;white-space:pre-wrap;font-size:13px">PROMISE ERROR: ' + (e.reason?.stack || e.reason) + '</pre>';
+      });
+    </script>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/logo.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />
-    <meta name="theme-color" content="#090d16" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+    <meta name="theme-color" content="#09090b" />
 
     <!-- Creator-Owned Digital Storefront Meta -->
-    <title>Velour Media | Creator Storefront & Digital Asset Distribution</title>
+    <title>Velour Media — Creator Storefront & Digital Asset Distribution</title>
     <meta name="title" content="Velour Media | Creator Storefront & Digital Asset Distribution" />
     <meta name="description" content="Velour Media is an independent creator monetization platform that lets creators sell digital products, photography sets, presets, audio packs, and video productions directly to their audience." />
-    
+
     <!-- Open Graph / Social Sharing -->
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://velourmedia.site/" />
-    <meta property="og:title" content="Velour Media | Creator Storefront & Digital Media Distribution" />
+    <meta property="og:title" content="Velour Media | Creator Storefront & Digital Asset Distribution" />
     <meta property="og:description" content="Independent storefront platform for creators to distribute original media packs, photo collections, and digital downloads directly." />
-    <meta property="og:image" content="https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=1200&q=80" />
+    <meta property="og:image" content="https://images.unsplash.com/photo-1558591710-4b4a1ae0f04d?auto=format&fit=crop&w=1200&q=80" />
 
     <!-- Twitter -->
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="Velour Media | Creator Storefront" />
     <meta name="twitter:description" content="Distribute original digital assets, media packs, and creative tools directly." />
-    <meta name="twitter:image" content="https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=1200&q=80" />
+    <meta name="twitter:image" content="https://images.unsplash.com/photo-1558591710-4b4a1ae0f04d?auto=format&fit=crop&w=1200&q=80" />
 
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
