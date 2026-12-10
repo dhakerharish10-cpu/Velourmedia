@@ -1,4 +1,3 @@
-cat << 'EOF' > src/components/BuyerChatWidget.tsx
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
 import {
@@ -430,4 +429,3 @@ export function BuyerChatWidget({
     </div>
   );
 }
-EOF

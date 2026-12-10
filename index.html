@@ -1,14 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
   <head>
-    <script>
-      window.addEventListener('error', (e) => {
-        document.body.innerHTML = '<pre style="color:red;padding:16px;white-space:pre-wrap;font-size:13px">ERROR: ' + (e.error?.stack || e.message) + '</pre>';
-      });
-      window.addEventListener('unhandledrejection', (e) => {
-        document.body.innerHTML = '<pre style="color:red;padding:16px;white-space:pre-wrap;font-size:13px">PROMISE ERROR: ' + (e.reason?.stack || e.reason) + '</pre>';
-      });
-    </script>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/logo.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
