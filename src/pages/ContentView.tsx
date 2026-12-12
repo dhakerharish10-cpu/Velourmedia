@@ -12,7 +12,7 @@ import {
   Shield, Zap, Info,
 } from 'lucide-react';
 
-const SWIPE_THRESHOLD = 50;
+const SWIPE_THRESHOLD = 40;
 const TIPS_ENABLED = false;
 
 function maskEmail(email: string): string {
@@ -78,7 +78,7 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
       if (!active) return;
 
       if (contentError || !contentData) {
-        console.error("Error loading post:", contentError);
+        console.error('Error loading post:', contentError);
         setContent(null);
         setLoading(false);
         return;
@@ -197,14 +197,44 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
     : allMedia;
   const navLength = hasAccess ? shownMedia.length : previewMedia.length;
 
-  const goPrev = () => setActiveIndex((i) => (i === 0 ? navLength - 1 : i - 1));
-  const goNext = () => setActiveIndex((i) => (i === navLength - 1 ? 0 : i + 1));
+  // Preload unlocked images so sliding between 5+ photos is instant
+  useEffect(() => {
+    shownMedia.forEach((item) => {
+      if (item.type === 'image' && item.url) {
+        const img = new Image();
+        img.src = item.url;
+      }
+    });
+  }, [shownMedia]);
 
-  const touchStartX = useRef(0);
-  const onTouchStart = (e: React.TouchEvent) => { touchStartX.current = e.touches[0].clientX; };
-  const onTouchEnd = (e: React.TouchEvent) => {
-    const dx = e.changedTouches[0].clientX - touchStartX.current;
-    if (Math.abs(dx) > SWIPE_THRESHOLD) { dx < 0 ? goNext() : goPrev(); }
+  const goPrev = () => {
+    if (navLength <= 1) return;
+    setActiveIndex((i) => (i === 0 ? navLength - 1 : i - 1));
+  };
+  const goNext = () => {
+    if (navLength <= 1) return;
+    setActiveIndex((i) => (i === navLength - 1 ? 0 : i + 1));
+  };
+
+  const touchStartX = useRef<number | null>(null);
+  const touchEndX = useRef<number | null>(null);
+
+  const onTouchStart = (e: React.TouchEvent) => {
+    touchEndX.current = null;
+    touchStartX.current = e.targetTouches[0].clientX;
+  };
+  const onTouchMove = (e: React.TouchEvent) => {
+    touchEndX.current = e.targetTouches[0].clientX;
+  };
+  const onTouchEnd = () => {
+    if (touchStartX.current === null || touchEndX.current === null || navLength <= 1) return;
+    const dx = touchEndX.current - touchStartX.current;
+    if (Math.abs(dx) > SWIPE_THRESHOLD) {
+      if (dx < 0) goNext();
+      else goPrev();
+    }
+    touchStartX.current = null;
+    touchEndX.current = null;
   };
 
   const onPayToUnlock = async () => {
@@ -244,14 +274,14 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
   const thumbBlurStyle = { filter: `blur(${thumbBlurPx}px)` };
 
   return (
-    <div className="min-h-screen bg-[#0B0B0F]">
+    <div className="min-h-screen flex flex-col bg-[#0B0B0F]">
       <Navbar onNavigate={onNavigate} />
       <AuthModal onNavigate={onNavigate} />
 
-      <div className="max-w-2xl mx-auto px-4 sm:px-6 py-6">
+      <main className="flex-1 w-full max-w-2xl mx-auto px-4 sm:px-6 py-6">
         <button
           onClick={() => onNavigate('')}
-          className="flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-slate-900 dark:text-white transition-colors mb-6"
+          className="flex items-center gap-1.5 text-sm text-zinc-400 hover:text-white transition-colors mb-6"
         >
           <ArrowLeft size={16} />
           Back
@@ -260,11 +290,11 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
         {loading || (checkingAccess && isPaidPost && !unlockedMedia) ? (
           <div className="py-20 text-center">
             <Loader2 size={28} className="animate-spin text-indigo-500 mx-auto" />
-            <p className="text-sm text-slate-400 dark:text-zinc-500 mt-3">Loading...</p>
+            <p className="text-sm text-zinc-500 mt-3">Loading...</p>
           </div>
         ) : !content ? (
           <div className="py-20 text-center space-y-4">
-            <p className="text-slate-500 dark:text-zinc-400">Content not found.</p>
+            <p className="text-zinc-400">Content not found.</p>
             <button
               onClick={() => onNavigate('')}
               className="px-5 py-2.5 rounded-xl bg-indigo-600 text-white font-semibold text-sm hover:bg-indigo-500 transition-colors"
@@ -275,68 +305,94 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
         ) : hasAccess ? (
           <div className="space-y-4">
             {justPurchased && (
-              <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 p-4 flex items-center gap-3 animate-fade-in">
+              <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/30 p-4 flex items-center gap-3 animate-fade-in">
                 <div className="w-10 h-10 rounded-full bg-emerald-500 flex items-center justify-center shrink-0">
                   <Check size={20} className="text-white" />
                 </div>
                 <div>
-                  <p className="text-sm font-bold text-emerald-700 dark:text-emerald-300">Payment Successful! Instant Access Granted</p>
-                  <p className="text-xs text-emerald-600 dark:text-emerald-400">Your premium content is now unlocked.</p>
+                  <p className="text-sm font-bold text-emerald-300">Payment Successful! Instant Access Granted</p>
+                  <p className="text-xs text-emerald-400">Your premium content is now unlocked.</p>
                 </div>
               </div>
             )}
 
             <div
-              className="relative rounded-2xl overflow-hidden bg-slate-900 border border-slate-200 dark:border-zinc-800 shadow-lg select-none"
+              className="relative rounded-2xl overflow-hidden bg-slate-900 border border-zinc-800 shadow-lg select-none touch-pan-y"
               onContextMenu={(e) => e.preventDefault()}
               onDragStart={(e) => e.preventDefault()}
+              onTouchStart={onTouchStart}
+              onTouchMove={onTouchMove}
+              onTouchEnd={onTouchEnd}
               style={{ WebkitUserSelect: 'none', WebkitTouchCallout: 'none' }}
             >
-              {shownMedia.length === 0 ? (
-                <div className="flex items-center justify-center py-24">
-                  <Loader2 size={28} className="animate-spin text-indigo-400" />
-                </div>
-              ) : shownMedia[activeIndex]?.type === 'image' ? (
-                <img
-                  src={shownMedia[activeIndex]?.url}
-                  alt={content.title}
-                  className="w-full max-h-[600px] object-contain pointer-events-none"
-                  draggable={false}
-                  onContextMenu={(e) => e.preventDefault()}
-                  onDragStart={(e) => e.preventDefault()}
-                />
-              ) : (
-                <video
-                  src={shownMedia[activeIndex]?.url}
-                  controls
-                  controlsList="nodownload noremoteplayback noplaybackrate"
-                  className="w-full max-h-[600px]"
-                  onContextMenu={(e) => e.preventDefault()}
-                  onDragStart={(e) => e.preventDefault()}
-                />
-              )}
+              <div className="w-full min-h-[320px] flex items-center justify-center bg-slate-950">
+                {shownMedia.length === 0 ? (
+                  <div className="flex items-center justify-center py-24">
+                    <Loader2 size={28} className="animate-spin text-indigo-400" />
+                  </div>
+                ) : shownMedia[activeIndex]?.type === 'image' ? (
+                  <img
+                    key={shownMedia[activeIndex]?.url}
+                    src={shownMedia[activeIndex]?.url}
+                    alt={content.title}
+                    className="w-full max-h-[600px] object-contain pointer-events-none transition-opacity duration-200"
+                    draggable={false}
+                    onContextMenu={(e) => e.preventDefault()}
+                    onDragStart={(e) => e.preventDefault()}
+                  />
+                ) : (
+                  <video
+                    key={shownMedia[activeIndex]?.url}
+                    src={shownMedia[activeIndex]?.url}
+                    controls
+                    controlsList="nodownload noremoteplayback noplaybackrate"
+                    className="w-full max-h-[600px]"
+                    onContextMenu={(e) => e.preventDefault()}
+                    onDragStart={(e) => e.preventDefault()}
+                  />
+                )}
+              </div>
 
               {shownMedia.length > 1 && (
                 <>
                   <button
+                    type="button"
                     onClick={goPrev}
-                    className="absolute left-2 top-1/2 -translate-y-1/2 p-2 rounded-full bg-black/60 text-white hover:bg-black/80 transition-colors"
+                    aria-label="Previous media"
+                    className="absolute left-3 top-1/2 -translate-y-1/2 z-20 p-2.5 rounded-full bg-black/65 text-white hover:bg-black/85 active:scale-95 transition-all"
                   >
-                    <ChevronLeft size={20} />
+                    <ChevronLeft size={22} />
                   </button>
                   <button
+                    type="button"
                     onClick={goNext}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-2 rounded-full bg-black/60 text-white hover:bg-black/80 transition-colors"
+                    aria-label="Next media"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 z-20 p-2.5 rounded-full bg-black/65 text-white hover:bg-black/85 active:scale-95 transition-all"
                   >
-                    <ChevronRight size={20} />
+                    <ChevronRight size={22} />
                   </button>
-                  <div className="absolute top-3 right-3 flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/60 text-xs text-white pointer-events-none">
+                  <div className="absolute top-3 right-3 z-20 flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/65 text-xs font-medium text-white pointer-events-none">
                     {activeIndex + 1} / {shownMedia.length}
+                  </div>
+                  <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/60">
+                    {shownMedia.map((_, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => setActiveIndex(idx)}
+                        aria-label={`Go to slide ${idx + 1}`}
+                        className={`h-2 rounded-full transition-all ${
+                          idx === activeIndex
+                            ? 'w-5 bg-white'
+                            : 'w-2 bg-white/45 hover:bg-white/75'
+                        }`}
+                      />
+                    ))}
                   </div>
                 </>
               )}
 
-              <div className="absolute top-3 left-3 flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/60 text-xs text-white pointer-events-none">
+              <div className="absolute top-3 left-3 z-20 flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/60 text-xs text-white pointer-events-none">
                 <Lock size={10} />
                 <span className="font-medium">Protected Content</span>
               </div>
@@ -361,8 +417,8 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
               )}
             </div>
 
-            <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-5 shadow-sm">
-              <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-zinc-400 mb-2">
+            <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-5 shadow-sm">
+              <div className="flex items-center gap-2 text-xs text-zinc-400 mb-2">
                 {content.media_type === 'image' ? <ImageIcon size={12} /> : <Video size={12} />}
                 <span className="capitalize">{content.media_type}</span>
                 {content.media_count > 1 && (
@@ -371,20 +427,20 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
                   </span>
                 )}
               </div>
-              <h1 className="text-xl font-bold text-slate-900 dark:text-white">{content.title}</h1>
+              <h1 className="text-xl font-bold text-white">{content.title}</h1>
               <button
                 onClick={() => content.creator && onNavigate(`c/${content.creator.username}`)}
-                className="inline-flex items-center gap-1 text-sm text-indigo-600 hover:text-indigo-500 mt-1"
+                className="inline-flex items-center gap-1 text-sm text-indigo-400 hover:text-indigo-300 mt-1"
               >
                 <span>by {content.creator?.display_name || content.creator?.username || 'Unknown'}</span>
                 <VerifiedBadge size={14} />
               </button>
               {content.description && (
-                <p className="text-sm text-slate-600 dark:text-zinc-300 mt-3 leading-relaxed">{content.description}</p>
+                <p className="text-sm text-zinc-300 mt-3 leading-relaxed">{content.description}</p>
               )}
 
-              <div className="flex items-center gap-3 mt-4 pt-4 border-t border-slate-100 dark:border-zinc-800">
-                <div className="flex items-center gap-2 text-emerald-600">
+              <div className="flex items-center gap-3 mt-4 pt-4 border-t border-zinc-800">
+                <div className="flex items-center gap-2 text-emerald-500">
                   <Check size={18} />
                   <span className="text-sm font-medium">Unlocked</span>
                 </div>
@@ -402,9 +458,9 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
               />
             )}
 
-            <div className="rounded-xl bg-slate-100 dark:bg-zinc-900/50 border border-slate-200 dark:border-zinc-800 px-4 py-3 flex items-center gap-2.5">
-              <Lock size={14} className="text-slate-400 dark:text-zinc-500 shrink-0" />
-              <p className="text-xs text-slate-500 dark:text-zinc-400">
+            <div className="rounded-xl bg-zinc-900/50 border border-zinc-800 px-4 py-3 flex items-center gap-2.5">
+              <Lock size={14} className="text-zinc-500 shrink-0" />
+              <p className="text-xs text-zinc-400">
                 This content is protected. Downloading, saving, and right-click are disabled.
               </p>
             </div>
@@ -444,10 +500,11 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
                 style={{ transformStyle: 'preserve-3d' }}
               >
                 <div
-                  className="relative aspect-[4/5] sm:aspect-[4/3] select-none"
+                  className="relative aspect-[4/5] sm:aspect-[4/3] select-none touch-pan-y"
                   onContextMenu={(e) => e.preventDefault()}
                   onDragStart={(e) => e.preventDefault()}
                   onTouchStart={onTouchStart}
+                  onTouchMove={onTouchMove}
                   onTouchEnd={onTouchEnd}
                   style={{ WebkitUserSelect: 'none', WebkitTouchCallout: 'none' }}
                 >
@@ -630,28 +687,65 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
                 </div>
               </div>
             </div>
+          </div>
+        )}
+      </main>
 
-            <div className="text-center pt-3 pb-8 space-y-2">
-              <p className="text-[11px] text-zinc-600">
-                By purchasing, you agree to our Customer Terms and Privacy Policy.
+      <footer className="mt-12 border-t border-zinc-800/80 bg-[#08080B] text-zinc-400">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-8">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 text-xs">
+            <div className="space-y-1.5">
+              <p className="font-semibold text-white text-sm">VELOUR MEDIA LLC</p>
+              <p className="text-zinc-500">30 N Gould St Ste R, Sheridan, WY 82801, USA</p>
+              <p>
+                Support:{' '}
+                <a
+                  href="mailto:support@velourmedia.site"
+                  className="text-indigo-400 hover:underline"
+                >
+                  support@velourmedia.site
+                </a>
               </p>
-              <div className="flex items-center justify-center gap-2 text-[11px] text-zinc-600">
-                <button onClick={() => onNavigate('legal')} className="hover:text-indigo-400 transition-colors">
-                  Customer Terms
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="font-semibold text-white uppercase tracking-wider text-[11px]">
+                Legal &amp; Terms
+              </p>
+              <div className="flex flex-col items-start gap-1.5">
+                <button onClick={() => onNavigate('terms')} className="hover:text-white transition-colors">
+                  Terms of Service
                 </button>
-                <span className="text-zinc-700">•</span>
-                <button onClick={() => onNavigate('legal')} className="hover:text-indigo-400 transition-colors">
+                <button onClick={() => onNavigate('privacy')} className="hover:text-white transition-colors">
                   Privacy Policy
                 </button>
-                <span className="text-zinc-700">•</span>
-                <button onClick={() => onNavigate('support')} className="hover:text-indigo-400 transition-colors">
-                  Need help? Report abuse
+                <button onClick={() => onNavigate('legal')} className="hover:text-white transition-colors">
+                  Digital Refund Policy &amp; DMCA
                 </button>
               </div>
             </div>
+
+            <div className="space-y-1.5">
+              <p className="font-semibold text-white uppercase tracking-wider text-[11px]">
+                Buyer Support
+              </p>
+              <div className="flex flex-col items-start gap-1.5">
+                <button onClick={() => onNavigate('support')} className="hover:text-white transition-colors">
+                  Help &amp; Support Center
+                </button>
+                <p className="text-[11px] text-zinc-500">
+                  Response within 24–48 hours for purchase or access issues.
+                </p>
+              </div>
+            </div>
           </div>
-        )}
-      </div>
+
+          <div className="mt-6 pt-5 border-t border-zinc-800/80 flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-zinc-500">
+            <p>© {new Date().getFullYear()} VELOUR MEDIA LLC. All rights reserved.</p>
+            <p>velourmedia.site</p>
+          </div>
+        </div>
+      </footer>
 
       <BuyerChatWidget
         contentId={content?.id}
@@ -690,26 +784,26 @@ function TipCard({ creatorId, contentId, creatorName, onTip, user, openAuth }: {
   };
 
   return (
-    <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-5 shadow-sm">
+    <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-5 shadow-sm">
       <div className="flex items-center gap-2 mb-3">
         <Heart size={18} className="text-rose-500" />
-        <h3 className="text-sm font-bold text-slate-900 dark:text-white">Send a Tip to {creatorName}</h3>
+        <h3 className="text-sm font-bold text-white">Send a Tip to {creatorName}</h3>
       </div>
-      <p className="text-xs text-slate-500 dark:text-zinc-400 mb-4">Show your appreciation. 70% goes directly to the creator.</p>
+      <p className="text-xs text-zinc-400 mb-4">Show your appreciation. 70% goes directly to the creator.</p>
 
       <div className="flex flex-wrap gap-2">
         {presets.map((amt) => (
           <button
             key={amt}
             onClick={() => handleTip(amt)}
-            className="px-5 py-2.5 rounded-xl bg-slate-50 dark:bg-zinc-800/50 border border-slate-200 dark:border-zinc-700 text-sm font-semibold text-slate-700 dark:text-zinc-300 hover:border-indigo-500/50 hover:bg-indigo-50 dark:hover:bg-indigo-500/10 transition-all"
+            className="px-5 py-2.5 rounded-xl bg-zinc-800/50 border border-zinc-700 text-sm font-semibold text-zinc-300 hover:border-indigo-500/50 hover:bg-indigo-500/10 transition-all"
           >
             ${amt}
           </button>
         ))}
         <button
           onClick={() => setShowCustom(!showCustom)}
-          className="px-5 py-2.5 rounded-xl bg-slate-50 dark:bg-zinc-800/50 border border-slate-200 dark:border-zinc-700 text-sm font-semibold text-slate-700 dark:text-zinc-300 hover:border-indigo-500/50 hover:bg-indigo-50 dark:hover:bg-indigo-500/10 transition-all"
+          className="px-5 py-2.5 rounded-xl bg-zinc-800/50 border border-zinc-700 text-sm font-semibold text-zinc-300 hover:border-indigo-500/50 hover:bg-indigo-500/10 transition-all"
         >
           Custom
         </button>
@@ -718,7 +812,7 @@ function TipCard({ creatorId, contentId, creatorName, onTip, user, openAuth }: {
       {showCustom && (
         <div className="flex items-center gap-2 mt-3">
           <div className="relative flex-1">
-            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-slate-400 dark:text-zinc-500">$</span>
+            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-zinc-500">$</span>
             <input
               type="number"
               min="1"
@@ -726,7 +820,7 @@ function TipCard({ creatorId, contentId, creatorName, onTip, user, openAuth }: {
               value={customAmount}
               onChange={(e) => setCustomAmount(e.target.value)}
               placeholder="Enter amount"
-              className="w-full rounded-lg bg-slate-50 dark:bg-zinc-800/50 border border-slate-200 dark:border-zinc-700 pl-7 pr-3 py-2.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+              className="w-full rounded-lg bg-zinc-800/50 border border-zinc-700 pl-7 pr-3 py-2.5 text-sm text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
             />
           </div>
           <button
