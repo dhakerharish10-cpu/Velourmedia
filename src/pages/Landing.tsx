@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useStore } from '../lib/store';
 import { Navbar } from '../components/Navbar';
+import { TrendingContent } from '../components/TrendingContent';
 import {
   ArrowRight,
   Eye,
@@ -210,6 +211,9 @@ export function Landing({ onNavigate }: LandingProps) {
           </div>
         </div>
       </section>
+
+      {/* ---------------- 02b. TRENDING CONTENT (PUBLIC STOREFRONT) ---------------- */}
+      <TrendingContent onNavigate={onNavigate} />
 
       {/* ---------------- 03. HOW IT WORKS ---------------- */}
       <section className="py-24 px-4 sm:px-6 max-w-6xl mx-auto">
