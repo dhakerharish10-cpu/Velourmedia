@@ -234,7 +234,7 @@ export function BuyerChatWidget({
                 <Headset size={17} />
               </div>
               <div className="min-w-0">
-                <h3 className="text-sm font-semibold leading-tight truncate">Buyer Chat & Support</h3>
+                <h3 className="text-sm font-semibold leading-tight truncate">Buyer Chat &amp; Support</h3>
                 <p className="text-[11px] text-indigo-100 truncate">
                   {contentTitle || 'Velour Media Help'}
                 </p>
@@ -261,7 +261,7 @@ export function BuyerChatWidget({
               }`}
             >
               <MessageSquare size={13} />
-              Chat Box
+              Live Chat
             </button>
             <button
               type="button"
@@ -299,7 +299,7 @@ export function BuyerChatWidget({
                 ) : (
                   <>
                     <div className="rounded-xl bg-white dark:bg-zinc-800/90 border border-slate-200 dark:border-zinc-700/70 px-3 py-2 text-xs text-slate-600 dark:text-zinc-300">
-                      Purchase ya access se juda koi bhi sawal yahan likhein — hamari team reply karegi.
+                      Have a question about your purchase or access? Send us a message here and our support team will reply shortly.
                     </div>
 
                     {messages.map((msg) => {
@@ -368,7 +368,7 @@ export function BuyerChatWidget({
                     Need help with your purchase?
                   </p>
                   <p className="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed">
-                    Aap live chat box mein message bhej sakte hain, direct email kar sakte hain, ya Support page open kar sakte hain.
+                    You can message us in the live chat box, send a direct email, or open our Support page for assistance.
                   </p>
                 </div>
 
@@ -406,7 +406,7 @@ export function BuyerChatWidget({
                 onClick={() => setActiveTab('chat')}
                 className="w-full py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-500 transition-colors"
               >
-                Back to Live Chat Box
+                Back to Live Chat
               </button>
             </div>
           )}
@@ -416,12 +416,12 @@ export function BuyerChatWidget({
       <button
         type="button"
         onClick={() => setIsOpen((v) => !v)}
-        className="relative ml-auto w-13 h-13 rounded-full bg-indigo-600 hover:bg-indigo-500 text-white shadow-xl flex items-center justify-center transition-transform hover:scale-105"
+        className="relative ml-auto w-14 h-14 rounded-full bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white shadow-xl shadow-indigo-600/30 flex items-center justify-center transition-all hover:scale-105"
         aria-label="Open Buyer Chat"
       >
-        {isOpen ? <X size={22} /> : <MessageSquare size={22} />}
+        {isOpen ? <X size={26} /> : <MessageSquare size={26} />}
         {!isOpen && unreadCount > 0 && (
-          <span className="absolute -top-1 -right-1 min-w-[20px] h-5 px-1 rounded-full bg-emerald-500 text-white text-[11px] font-bold flex items-center justify-center ring-2 ring-white dark:ring-zinc-950">
+          <span className="absolute -top-1 -right-1 min-w-[22px] h-5 px-1.5 rounded-full bg-emerald-500 text-white text-[11px] font-bold flex items-center justify-center ring-2 ring-white dark:ring-zinc-950">
             {unreadCount > 9 ? '9+' : unreadCount}
           </span>
         )}
