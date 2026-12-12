@@ -21,13 +21,14 @@
 
 - KYC: `profiles.kyc_status` has no DB check constraint; admin approval writes `'approved'`; upload gate in `src/components/UploadContent.tsx` accepts both `'verified'` and `'approved'`; admins always see upload form. All current profiles are `'not_submitted'`.
 - Creator emails live only in `auth.users` (private), not public tables; emails must never be exposed on the public frontend.
-- Trending section filters by uploader email via a frontend constant list (`FEATURED_TRENDING_EMAILS`, currently `dhakadavi04@gmail.com`) — no Admin Panel UI changes.
-- A lightweight public Supabase RPC checks the whitelist server-side and returns only published posts (title, description, price, cover, display name) — sorted by `created_at` desc, limit ~8.
-- Whitelisted email has no account yet (closest existing: `lokeshdhakad9991@gmail.com`, `lokeshdhakad9995@gmail.com`); section is hidden until that account exists/publishes.
-- Build passes after KYC gate change; frontend trending change builds clean.
+- Trending Content is now fully database-managed: new private table `public.trending_whitelist` (id uuid pk default gen_random_uuid(), email text unique not null, created_at timestamptz default now()). RLS enabled and public grants revoked — only the server-side RPC reads it.
+- Trending RPC is a no-argument `SECURITY DEFINER` function that joins whitelist to `auth.users` case-insensitively, includes published posts from whitelisted accounts plus their linked sub-creator profiles, and returns only public storefront fields (title, description, price, cover, display name). Replaced the old parameter-based RPC, which also fixed a 404 from a signature mismatch in the public API cache.
+- Hardcoded `FEATURED_TRENDING_EMAILS` frontend constant removed; no Admin Panel UI for whitelist management — user manages rows directly via Supabase SQL Editor (INSERT/DELETE).
+- Whitelist seeded with `dhakadavi04@gmail.com` (account still doesn't exist), so the section stays hidden until that account exists and publishes.
+- Build passes after all changes; frontend trending change builds clean.
 
 ## Open questions & assumptions
 
 - Standardize `kyc_status` values (`'not_submitted'`/`'unverified'`/`'pending'`/`'verified'`/`'approved'`)? Add DB check constraint? Make `'approved'` or `'verified'` canonical?
-- Confirm intended whitelisted email — user asked for `dhakadavi04@gmail.com` but it doesn't exist in the DB; may need swapping to an existing account.
-- "Sub-creators/profiles linked to that account": assumed linked profiles route through the same whitelisted email check; linking mechanism not yet confirmed.
+- Confirm intended whitelisted email — `dhakadavi04@gmail.com` doesn't exist in the DB; may need adding via SQL once account exists or swapping to an existing account.
+- Sub-creator profile linking mechanism not yet confirmed; assumed linked profiles route through the same whitelisted email check in the RPC.

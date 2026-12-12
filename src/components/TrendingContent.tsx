@@ -2,10 +2,6 @@ import { useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { TrendingUp, ImageIcon, ArrowRight, Sparkles } from 'lucide-react';
 
-// Accounts whose published packs are featured in the homepage "Trending Content" section.
-// Emails are checked server-side (never rendered or returned to the browser).
-const FEATURED_TRENDING_EMAILS = ['dhakadavi04@gmail.com'];
-
 interface TrendingItem {
   id: string;
   title: string;
@@ -46,9 +42,7 @@ export function TrendingContent({ onNavigate }: { onNavigate: (path: string) => 
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const { data, error } = await supabase.rpc('get_trending_public_content', {
-        p_emails: FEATURED_TRENDING_EMAILS,
-      });
+      const { data, error } = await supabase.rpc('get_trending_public_content');
       if (cancelled) return;
       if (!error && Array.isArray(data)) {
         setItems(data as TrendingItem[]);
