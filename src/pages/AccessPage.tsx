@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { verifyAccessToken, type VerifyTokenResponse } from '../lib/access-links';
 import { Navbar } from '../components/Navbar';
 import { AuthModal } from '../components/AuthModal';
+import { BuyerChatWidget } from '../components/BuyerChatWidget';
 import { VerifiedBadge } from '../components/verifiedbadge/VerifiedBadge';
 import {
   ArrowLeft, Lock, AlertCircle, Loader2, Clock,
@@ -22,6 +23,10 @@ export function AccessPage({ token, code, id, onNavigate }: AccessPageProps) {
   const [activeIndex, setActiveIndex] = useState(0);
   const [errorMsg, setErrorMsg] = useState('Invalid or expired access link.');
   const [expiredContentId, setExpiredContentId] = useState<string | null>(null);
+
+  // Touch swipe tracking
+  const touchStartX = useRef<number | null>(null);
+  const touchEndX = useRef<number | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -56,15 +61,43 @@ export function AccessPage({ token, code, id, onNavigate }: AccessPageProps) {
       : [{ url: data.content.media_url, type: data.content.media_type }]
     : [];
 
+  // Preload images so switching between 5+ photos is instant
+  useEffect(() => {
+    mediaList.forEach((item) => {
+      if (item.type === 'image' && item.url) {
+        const img = new Image();
+        img.src = item.url;
+      }
+    });
+  }, [mediaList.length]);
+
   const goPrev = () => setActiveIndex((i) => (i === 0 ? mediaList.length - 1 : i - 1));
   const goNext = () => setActiveIndex((i) => (i === mediaList.length - 1 ? 0 : i + 1));
 
+  const handleTouchStart = (e: React.TouchEvent) => {
+    touchEndX.current = null;
+    touchStartX.current = e.targetTouches[0].clientX;
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    touchEndX.current = e.targetTouches[0].clientX;
+  };
+
+  const handleTouchEnd = () => {
+    if (!touchStartX.current || !touchEndX.current || mediaList.length <= 1) return;
+    const distance = touchStartX.current - touchEndX.current;
+    if (distance > 40) goNext();
+    if (distance < -40) goPrev();
+    touchStartX.current = null;
+    touchEndX.current = null;
+  };
+
   return (
-    <div className="min-h-screen bg-white dark:bg-zinc-950">
+    <div className="min-h-screen flex flex-col bg-white dark:bg-zinc-950">
       <Navbar onNavigate={onNavigate} />
       <AuthModal onNavigate={onNavigate} />
 
-      <div className="max-w-2xl mx-auto px-4 sm:px-6 py-6">
+      <main className="flex-1 w-full max-w-2xl mx-auto px-4 sm:px-6 py-6">
         <button
           onClick={() => onNavigate('')}
           className="inline-flex items-center gap-1.5 text-sm text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white mb-6"
@@ -90,42 +123,68 @@ export function AccessPage({ token, code, id, onNavigate }: AccessPageProps) {
             </div>
 
             <div
-              className="relative rounded-2xl overflow-hidden bg-slate-900 border border-slate-200 dark:border-zinc-800 shadow-lg select-none"
+              className="relative rounded-2xl overflow-hidden bg-slate-900 border border-slate-200 dark:border-zinc-800 shadow-lg select-none touch-pan-y"
               onContextMenu={(e) => e.preventDefault()}
               onDragStart={(e) => e.preventDefault()}
+              onTouchStart={handleTouchStart}
+              onTouchMove={handleTouchMove}
+              onTouchEnd={handleTouchEnd}
             >
-              {mediaList[activeIndex]?.type === 'image' ? (
-                <img
-                  src={mediaList[activeIndex].url}
-                  alt={data.content.title}
-                  className="w-full max-h-[600px] object-contain pointer-events-none"
-                  draggable={false}
-                />
-              ) : (
-                <video
-                  src={mediaList[activeIndex]?.url}
-                  controls
-                  controlsList="nodownload noremoteplayback noplaybackrate"
-                  className="w-full max-h-[600px]"
-                />
-              )}
+              <div className="w-full min-h-[320px] flex items-center justify-center bg-slate-950">
+                {mediaList[activeIndex]?.type === 'image' ? (
+                  <img
+                    key={mediaList[activeIndex].url}
+                    src={mediaList[activeIndex].url}
+                    alt={data.content.title}
+                    className="w-full max-h-[600px] object-contain pointer-events-none transition-opacity duration-200"
+                    draggable={false}
+                  />
+                ) : (
+                  <video
+                    key={mediaList[activeIndex]?.url}
+                    src={mediaList[activeIndex]?.url}
+                    controls
+                    controlsList="nodownload noremoteplayback noplaybackrate"
+                    className="w-full max-h-[600px]"
+                  />
+                )}
+              </div>
 
               {mediaList.length > 1 && (
                 <>
                   <button
+                    type="button"
                     onClick={goPrev}
-                    className="absolute left-2 top-1/2 -translate-y-1/2 p-2 rounded-full bg-black/60 text-white hover:bg-black/80"
+                    aria-label="Previous media"
+                    className="absolute left-3 top-1/2 -translate-y-1/2 z-10 p-2.5 rounded-full bg-black/65 text-white hover:bg-black/85 active:scale-95 transition-transform"
                   >
-                    <ChevronLeft size={20} />
+                    <ChevronLeft size={22} />
                   </button>
                   <button
+                    type="button"
                     onClick={goNext}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-2 rounded-full bg-black/60 text-white hover:bg-black/80"
+                    aria-label="Next media"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 z-10 p-2.5 rounded-full bg-black/65 text-white hover:bg-black/85 active:scale-95 transition-transform"
                   >
-                    <ChevronRight size={20} />
+                    <ChevronRight size={22} />
                   </button>
-                  <div className="absolute top-3 right-3 px-2.5 py-1 rounded-lg bg-black/60 text-xs text-white">
+                  <div className="absolute top-3 right-3 z-10 px-2.5 py-1 rounded-lg bg-black/65 text-xs font-medium text-white">
                     {activeIndex + 1} / {mediaList.length}
+                  </div>
+                  <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/55">
+                    {mediaList.map((_, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => setActiveIndex(idx)}
+                        aria-label={`Go to slide ${idx + 1}`}
+                        className={`h-2 rounded-full transition-all ${
+                          idx === activeIndex
+                            ? 'w-5 bg-white'
+                            : 'w-2 bg-white/45 hover:bg-white/75'
+                        }`}
+                      />
+                    ))}
                   </div>
                 </>
               )}
@@ -183,7 +242,69 @@ export function AccessPage({ token, code, id, onNavigate }: AccessPageProps) {
             </div>
           </div>
         )}
-      </div>
+      </main>
+
+      <footer className="mt-12 border-t border-slate-200 dark:border-zinc-800/80 bg-slate-50 dark:bg-zinc-950 text-slate-500 dark:text-zinc-400">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-8">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 text-xs">
+            <div className="space-y-1.5">
+              <p className="font-semibold text-slate-900 dark:text-white text-sm">VELOUR MEDIA LLC</p>
+              <p>30 N Gould St Ste R, Sheridan, WY 82801, USA</p>
+              <p>
+                Support:{' '}
+                <a
+                  href="mailto:support@velourmedia.site"
+                  className="text-indigo-600 dark:text-indigo-400 hover:underline"
+                >
+                  support@velourmedia.site
+                </a>
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="font-semibold text-slate-900 dark:text-white uppercase tracking-wider text-[11px]">
+                Legal &amp; Terms
+              </p>
+              <div className="flex flex-col items-start gap-1.5">
+                <button onClick={() => onNavigate('terms')} className="hover:text-slate-900 dark:hover:text-white">
+                  Terms of Service
+                </button>
+                <button onClick={() => onNavigate('privacy')} className="hover:text-slate-900 dark:hover:text-white">
+                  Privacy Policy
+                </button>
+                <button onClick={() => onNavigate('legal')} className="hover:text-slate-900 dark:hover:text-white">
+                  Digital Refund Policy &amp; DMCA
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="font-semibold text-slate-900 dark:text-white uppercase tracking-wider text-[11px]">
+                Buyer Support
+              </p>
+              <div className="flex flex-col items-start gap-1.5">
+                <button onClick={() => onNavigate('support')} className="hover:text-slate-900 dark:hover:text-white">
+                  Help &amp; Support Center
+                </button>
+                <p className="text-[11px] text-slate-400 dark:text-zinc-500">
+                  Response within 24–48 hours for purchase or access issues.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-6 pt-5 border-t border-slate-200 dark:border-zinc-800/80 flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-slate-400 dark:text-zinc-500">
+            <p>© {new Date().getFullYear()} VELOUR MEDIA LLC. All rights reserved.</p>
+            <p>velourmedia.site</p>
+          </div>
+        </div>
+      </footer>
+
+      <BuyerChatWidget
+        contentId={data?.content.id}
+        contentTitle={data?.content.title}
+        onOpenSupportPage={() => onNavigate('support')}
+      />
     </div>
   );
 }
