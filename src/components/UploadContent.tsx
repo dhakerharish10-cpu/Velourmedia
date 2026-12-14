@@ -456,6 +456,11 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
           <p className="text-xs text-slate-400 dark:text-zinc-500 mt-1.5">Controls how blurred the preview thumbnail appears to non-purchasers. 0% = fully visible, 100% = heavily blurred.</p>
         </div>
 
+        <div className="flex items-center justify-center gap-1.5 text-[11px] text-emerald-600 dark:text-emerald-400">
+          <ShieldCheck size={13} />
+          Automated NSFW &amp; safety screening is active.
+        </div>
+
         <button
           type="submit"
           disabled={mediaFiles.length === 0 || uploading || !title.trim()}
