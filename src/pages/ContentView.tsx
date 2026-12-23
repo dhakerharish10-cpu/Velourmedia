@@ -7,13 +7,20 @@ import { BuyerChatWidget } from '../components/BuyerChatWidget';
 import { VerifiedBadge } from '../components/verifiedbadge/VerifiedBadge';
 import type { Content, ContentMedia } from '../lib/types';
 import {
-  ArrowLeft, Lock, Check, Loader2, ImageIcon, Video,
-  ChevronLeft, ChevronRight, ArrowRight, Heart,
-  Shield, Zap, Info,
+  ArrowLeft,
+  Lock,
+  Check,
+  Loader2,
+  ImageIcon,
+  Video,
+  ChevronLeft,
+  ChevronRight,
+  Shield,
+  Zap,
+  Info,
 } from 'lucide-react';
 
 const SWIPE_THRESHOLD = 40;
-const TIPS_ENABLED = false;
 
 function maskEmail(email: string): string {
   const [local, domain] = email.split('@');
@@ -27,7 +34,7 @@ interface ContentViewProps {
 }
 
 export function ContentView({ contentId, onNavigate }: ContentViewProps) {
-  const { user, isUnlocked, handleTipPayment, openAuth, refreshPurchases, addToast } = useStore();
+  const { user, isUnlocked, refreshPurchases, addToast } = useStore();
   const [content, setContent] = useState<Content | null>(null);
   const [mediaItems, setMediaItems] = useState<ContentMedia[]>([]);
   const [loading, setLoading] = useState(true);
@@ -55,11 +62,11 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
   const returnedFromCheckout =
     typeof window !== 'undefined' && window.location.href.includes('paid=1');
 
-  const fetchMedia = useCallback(async (contentId: string) => {
+  const fetchMedia = useCallback(async (id: string) => {
     const { data } = await supabase
       .from('content_media')
       .select('*')
-      .eq('content_id', contentId)
+      .eq('content_id', id)
       .order('display_order', { ascending: true });
     return data || [];
   }, []);
@@ -78,27 +85,13 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
       if (!active) return;
 
       if (contentError || !contentData) {
-        console.error('Error loading post:', contentError);
+        console.error('Error loading product:', contentError);
         setContent(null);
         setLoading(false);
         return;
       }
 
-      let creatorData = null;
-      if (contentData.creator_id) {
-        const { data: pData, error: creatorError } = await supabase
-          .from('public_profiles')
-          .select('*')
-          .eq('id', contentData.creator_id)
-          .maybeSingle();
-        if (creatorError) console.error('Could not load creator:', creatorError.message);
-        creatorData = pData;
-      }
-
-      setContent({
-        ...contentData,
-        creator: creatorData || undefined,
-      });
+      setContent(contentData);
 
       supabase.rpc('increment_content_views', { p_content_id: contentId }).then(({ error }) => {
         if (error) {
@@ -118,7 +111,9 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
       setLoading(false);
     })();
 
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, [contentId, fetchMedia, user]);
 
   useEffect(() => {
@@ -129,7 +124,11 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
 
   const loadUnlockedMedia = useCallback(async (): Promise<boolean> => {
     let claim = '';
-    try { claim = localStorage.getItem(`claim:${contentId}`) ?? ''; } catch { /* storage unavailable */ }
+    try {
+      claim = localStorage.getItem(`claim:${contentId}`) ?? '';
+    } catch {
+      /* storage unavailable */
+    }
     if (!user && !claim) return false;
     setCheckingAccess(true);
     try {
@@ -170,19 +169,26 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
 
   useEffect(() => {
     if (!unlockedMedia || !isPaidPost) return;
-    const t = setInterval(() => { loadUnlockedMedia(); }, 25 * 60 * 1000);
+    const t = setInterval(() => {
+      loadUnlockedMedia();
+    }, 25 * 60 * 1000);
     return () => clearInterval(t);
   }, [unlockedMedia, isPaidPost, loadUnlockedMedia]);
 
   useEffect(() => {
-    const onShow = (e: PageTransitionEvent) => { if (e.persisted) setIsRedirecting(false); };
+    const onShow = (e: PageTransitionEvent) => {
+      if (e.persisted) setIsRedirecting(false);
+    };
     window.addEventListener('pageshow', onShow);
     return () => window.removeEventListener('pageshow', onShow);
   }, []);
 
-  const allMedia = mediaItems.length > 0
-    ? mediaItems.map(m => ({ url: m.media_url, type: m.media_type }))
-    : content ? [{ url: content.media_url, type: content.media_type }] : [];
+  const allMedia =
+    mediaItems.length > 0
+      ? mediaItems.map((m) => ({ url: m.media_url, type: m.media_type }))
+      : content
+      ? [{ url: content.media_url, type: content.media_type }]
+      : [];
 
   const shownMedia = unlockedMedia ?? (isPaidPost ? [] : allMedia);
   const previewMedia: { url: string; type: 'image' | 'video' }[] = isPaidPost
@@ -197,7 +203,6 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
     : allMedia;
   const navLength = hasAccess ? shownMedia.length : previewMedia.length;
 
-  // Preload unlocked images so sliding between 5+ photos is instant
   useEffect(() => {
     shownMedia.forEach((item) => {
       if (item.type === 'image' && item.url) {
@@ -249,11 +254,17 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
         try {
           const body = await (error as any)?.context?.json?.();
           reason = body?.detail || body?.error || '';
-        } catch { /* ignore */ }
+        } catch {
+          /* ignore */
+        }
         throw new Error(reason || 'Unable to start checkout. Please try again.');
       }
       if (data.claim) {
-        try { localStorage.setItem(`claim:${content.id}`, data.claim); } catch { /* storage unavailable */ }
+        try {
+          localStorage.setItem(`claim:${content.id}`, data.claim);
+        } catch {
+          /* storage unavailable */
+        }
       }
       window.location.href = data.url;
     } catch (err) {
@@ -270,7 +281,7 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
 
   const blurPx = ((content?.blur_percent ?? 60) / 100) * 24;
   const blurStyle = { filter: `blur(${blurPx}px)` };
-  const thumbBlurPx = (blurPx * 0.4);
+  const thumbBlurPx = blurPx * 0.4;
   const thumbBlurStyle = { filter: `blur(${thumbBlurPx}px)` };
 
   return (
@@ -284,22 +295,22 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
           className="flex items-center gap-1.5 text-sm text-zinc-400 hover:text-white transition-colors mb-6"
         >
           <ArrowLeft size={16} />
-          Back
+          Back to Catalog
         </button>
 
         {loading || (checkingAccess && isPaidPost && !unlockedMedia) ? (
           <div className="py-20 text-center">
             <Loader2 size={28} className="animate-spin text-indigo-500 mx-auto" />
-            <p className="text-sm text-zinc-500 mt-3">Loading...</p>
+            <p className="text-sm text-zinc-500 mt-3">Loading product...</p>
           </div>
         ) : !content ? (
           <div className="py-20 text-center space-y-4">
-            <p className="text-zinc-400">Content not found.</p>
+            <p className="text-zinc-400">Digital pack not found.</p>
             <button
               onClick={() => onNavigate('')}
               className="px-5 py-2.5 rounded-xl bg-indigo-600 text-white font-semibold text-sm hover:bg-indigo-500 transition-colors"
             >
-              Back to Home
+              Back to Store
             </button>
           </div>
         ) : hasAccess ? (
@@ -310,8 +321,8 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
                   <Check size={20} className="text-white" />
                 </div>
                 <div>
-                  <p className="text-sm font-bold text-emerald-300">Payment Successful! Instant Access Granted</p>
-                  <p className="text-xs text-emerald-400">Your premium content is now unlocked.</p>
+                  <p className="text-sm font-bold text-emerald-300">Payment Confirmed — Instant Access Granted</p>
+                  <p className="text-xs text-emerald-400">Your digital pack from Velour Media LLC is ready below.</p>
                 </div>
               </div>
             )}
@@ -394,7 +405,7 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
 
               <div className="absolute top-3 left-3 z-20 flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/60 text-xs text-white pointer-events-none">
                 <Lock size={10} />
-                <span className="font-medium">Protected Content</span>
+                <span className="font-medium">Licensed Digital Asset</span>
               </div>
 
               {user?.email && (
@@ -428,13 +439,10 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
                 )}
               </div>
               <h1 className="text-xl font-bold text-white">{content.title}</h1>
-              <button
-                onClick={() => content.creator && onNavigate(`c/${content.creator.username}`)}
-                className="inline-flex items-center gap-1 text-sm text-indigo-400 hover:text-indigo-300 mt-1"
-              >
-                <span>by {content.creator?.display_name || content.creator?.username || 'Unknown'}</span>
+              <div className="inline-flex items-center gap-1.5 text-sm text-indigo-400 mt-1">
+                <span>Sold by Velour Media LLC</span>
                 <VerifiedBadge size={14} />
-              </button>
+              </div>
               {content.description && (
                 <p className="text-sm text-zinc-300 mt-3 leading-relaxed">{content.description}</p>
               )}
@@ -442,26 +450,15 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
               <div className="flex items-center gap-3 mt-4 pt-4 border-t border-zinc-800">
                 <div className="flex items-center gap-2 text-emerald-500">
                   <Check size={18} />
-                  <span className="text-sm font-medium">Unlocked</span>
+                  <span className="text-sm font-medium">Access Active · Personal SFW License</span>
                 </div>
               </div>
             </div>
 
-            {TIPS_ENABLED && (
-              <TipCard
-                creatorId={content.creator_id}
-                contentId={content.id}
-                creatorName={content.creator?.display_name || content.creator?.username || 'creator'}
-                onTip={handleTipPayment}
-                user={user}
-                openAuth={openAuth}
-              />
-            )}
-
             <div className="rounded-xl bg-zinc-900/50 border border-zinc-800 px-4 py-3 flex items-center gap-2.5">
               <Lock size={14} className="text-zinc-500 shrink-0" />
               <p className="text-xs text-zinc-400">
-                This content is protected. Downloading, saving, and right-click are disabled.
+                Licensed for personal, non-commercial use only. Redistribution or resale is prohibited.
               </p>
             </div>
           </div>
@@ -520,7 +517,7 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
                       {m.type === 'image' ? (
                         <img
                           src={m.url}
-                          alt=""
+                          alt={content.title}
                           className="w-full h-full object-cover scale-110 brightness-105 saturate-120"
                           style={blurStyle}
                           draggable={false}
@@ -563,7 +560,7 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
 
                   <div className="absolute top-3.5 left-3.5 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/15 backdrop-blur-md text-xs text-white font-medium z-10 border border-white/20">
                     <Lock size={11} />
-                    Locked
+                    Digital Pack Preview
                   </div>
 
                   <div className="absolute inset-x-0 bottom-0 z-10 px-5 pb-4 pt-12 flex flex-col items-center gap-3">
@@ -571,7 +568,9 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
                       <p className="text-3xl font-extrabold text-white tracking-tight drop-shadow-lg">
                         ${priceDisplay}
                       </p>
-                      <p className="text-[11px] font-medium text-white/60 uppercase tracking-wider">One-time USD</p>
+                      <p className="text-[11px] font-medium text-white/70 uppercase tracking-wider">
+                        One-time USD · Instant Digital Download
+                      </p>
                     </div>
 
                     {previewMedia.length > 1 && (
@@ -605,45 +604,29 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
 
             <div className="rounded-2xl bg-[#131318] border border-zinc-800/60 p-5 shadow-xl shadow-black/20">
               <div className="flex items-center gap-3">
-                <button
-                  onClick={() => content.creator && onNavigate(`c/${content.creator.username}`)}
-                  className="w-11 h-11 rounded-full bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center overflow-hidden ring-2 ring-zinc-800 shrink-0"
-                >
-                  {content.creator?.avatar_url ? (
-                    <img src={content.creator.avatar_url} alt="" className="w-full h-full object-cover" />
-                  ) : (
-                    <span className="text-base font-bold text-white uppercase">
-                      {(content.creator?.display_name || content.creator?.username || 'C')[0]}
-                    </span>
-                  )}
-                </button>
+                <div className="w-11 h-11 rounded-full bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center overflow-hidden ring-2 ring-zinc-800 shrink-0">
+                  <img src="/logo.svg" alt="Velour Media LLC" className="w-7 h-7 object-contain" />
+                </div>
 
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-1.5">
-                    <p className="text-sm font-bold text-white truncate">
-                      {content.creator?.display_name || content.creator?.username || 'Unknown'}
-                    </p>
+                    <p className="text-sm font-bold text-white truncate">Velour Media LLC</p>
                     <VerifiedBadge size={16} />
                   </div>
-                  <p className="text-xs text-zinc-500">@{content.creator?.username || 'creator'}</p>
+                  <p className="text-xs text-zinc-500">Original In-House SFW Digital Store</p>
                 </div>
-
-                <button
-                  onClick={() => content.creator && onNavigate(`c/${content.creator.username}`)}
-                  className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-zinc-800/80 text-zinc-200 text-xs font-semibold hover:bg-zinc-700/80 transition-colors shrink-0"
-                >
-                  View Profile
-                  <ArrowRight size={12} />
-                </button>
               </div>
 
               <div className="my-3.5 border-t border-zinc-800/60" />
 
               <div className="flex items-center gap-2 mb-2.5 flex-wrap">
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-[11px] font-semibold text-emerald-400">
+                  Instant Digital Download
+                </span>
                 {content.media_count > 1 && (
                   <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/25 text-[11px] font-semibold text-indigo-400">
                     <ImageIcon size={10} />
-                    {content.media_count} {content.media_type === 'image' ? 'images' : 'files'}
+                    {content.media_count} {content.media_type === 'image' ? 'files' : 'items'}
                   </span>
                 )}
               </div>
@@ -662,28 +645,29 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
                 className="w-full rounded-xl bg-gradient-to-r from-indigo-500 to-purple-600 text-white font-bold text-base py-3.5 hover:from-indigo-400 hover:to-purple-500 transition-all flex items-center justify-center gap-2 shadow-lg shadow-indigo-600/25 active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed"
               >
                 {isRedirecting ? <Loader2 size={18} className="animate-spin" /> : <Lock size={18} />}
-                {isRedirecting ? 'Preparing checkout...' : `Unlock for $${priceDisplay}`}
+                {isRedirecting ? 'Preparing checkout...' : `Purchase Pack — $${priceDisplay} USD`}
               </button>
 
-              <p className="text-center text-[11px] text-zinc-600 mt-2.5">
-                Tax calculated next step
+              <p className="text-center text-[11px] text-zinc-500 mt-2.5">
+                One-time USD purchase · Charges appear on your statement as{' '}
+                <span className="font-mono text-zinc-300 font-semibold">VELOUR MEDIA</span>
               </p>
 
               <div className="mt-3.5 rounded-xl bg-[#0B0B0F] border border-zinc-800/80 px-4 py-3 flex items-start gap-2.5">
                 <Info size={14} className="text-zinc-500 shrink-0 mt-0.5" />
                 <p className="text-[11px] leading-relaxed text-zinc-500">
-                  velourmedia.site never sees, stores, or saves your card details. Cards you pay with stay on your device only — and are removed the moment you log out.
+                  Payments are processed securely via Stripe. Velour Media LLC never sees or stores your credit or debit card details.
                 </p>
               </div>
 
               <div className="flex items-center justify-center gap-6 mt-4">
                 <div className="flex items-center gap-1.5 text-xs text-zinc-400">
                   <Shield size={14} className="text-indigo-400" />
-                  Secure payment
+                  Stripe Checkout
                 </div>
                 <div className="flex items-center gap-1.5 text-xs text-zinc-400">
                   <Zap size={14} className="text-amber-400" />
-                  Instant access
+                  Instant Digital Delivery
                 </div>
               </div>
             </div>
@@ -695,8 +679,8 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
         <div className="max-w-5xl mx-auto px-4 sm:px-6 py-8">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 text-xs">
             <div className="space-y-1.5">
-              <p className="font-semibold text-white text-sm">VELOUR MEDIA LLC</p>
-              <p className="text-zinc-500">30 N Gould St Ste R, Sheridan, WY 82801, USA</p>
+              <p className="font-semibold text-white text-sm">Velour Media LLC</p>
+              <p className="text-zinc-500">30 N Gould St, Ste N, Sheridan, WY 82801, United States</p>
               <p>
                 Support:{' '}
                 <a
@@ -710,7 +694,7 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
 
             <div className="space-y-1.5">
               <p className="font-semibold text-white uppercase tracking-wider text-[11px]">
-                Legal &amp; Terms
+                Legal &amp; Policies
               </p>
               <div className="flex flex-col items-start gap-1.5">
                 <button onClick={() => onNavigate('terms')} className="hover:text-white transition-colors">
@@ -719,29 +703,29 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
                 <button onClick={() => onNavigate('privacy')} className="hover:text-white transition-colors">
                   Privacy Policy
                 </button>
-                <button onClick={() => onNavigate('legal')} className="hover:text-white transition-colors">
-                  Digital Refund Policy &amp; DMCA
+                <button onClick={() => onNavigate('refund')} className="hover:text-white transition-colors">
+                  Refund &amp; Cancellation Policy
                 </button>
               </div>
             </div>
 
             <div className="space-y-1.5">
               <p className="font-semibold text-white uppercase tracking-wider text-[11px]">
-                Buyer Support
+                Customer Support
               </p>
               <div className="flex flex-col items-start gap-1.5">
                 <button onClick={() => onNavigate('support')} className="hover:text-white transition-colors">
-                  Help &amp; Support Center
+                  Contact Us
                 </button>
                 <p className="text-[11px] text-zinc-500">
-                  Response within 24–48 hours for purchase or access issues.
+                  Response within 24–48 business hours for order or download issues.
                 </p>
               </div>
             </div>
           </div>
 
           <div className="mt-6 pt-5 border-t border-zinc-800/80 flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-zinc-500">
-            <p>© {new Date().getFullYear()} VELOUR MEDIA LLC. All rights reserved.</p>
+            <p>© 2026 Velour Media LLC. All rights reserved.</p>
             <p>velourmedia.site</p>
           </div>
         </div>
@@ -756,83 +740,3 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
   );
 }
 
-function TipCard({ creatorId, contentId, creatorName, onTip, user, openAuth }: {
-  creatorId: string;
-  contentId: string;
-  creatorName: string;
-  onTip: (creatorId: string, contentId: string, amount: number) => Promise<void>;
-  user: { id: string } | null;
-  openAuth: (mode: 'signin' | 'signup') => void;
-}) {
-  const [showCustom, setShowCustom] = useState(false);
-  const [customAmount, setCustomAmount] = useState('');
-
-  const presets = [5, 10, 20];
-
-  const handleTip = (amount: number) => {
-    if (!user) {
-      openAuth('signin');
-      return;
-    }
-    onTip(creatorId, contentId, amount);
-  };
-
-  const handleCustomTip = () => {
-    const amt = parseFloat(customAmount);
-    if (isNaN(amt) || amt < 1) return;
-    handleTip(amt);
-  };
-
-  return (
-    <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-5 shadow-sm">
-      <div className="flex items-center gap-2 mb-3">
-        <Heart size={18} className="text-rose-500" />
-        <h3 className="text-sm font-bold text-white">Send a Tip to {creatorName}</h3>
-      </div>
-      <p className="text-xs text-zinc-400 mb-4">Show your appreciation. 70% goes directly to the creator.</p>
-
-      <div className="flex flex-wrap gap-2">
-        {presets.map((amt) => (
-          <button
-            key={amt}
-            onClick={() => handleTip(amt)}
-            className="px-5 py-2.5 rounded-xl bg-zinc-800/50 border border-zinc-700 text-sm font-semibold text-zinc-300 hover:border-indigo-500/50 hover:bg-indigo-500/10 transition-all"
-          >
-            ${amt}
-          </button>
-        ))}
-        <button
-          onClick={() => setShowCustom(!showCustom)}
-          className="px-5 py-2.5 rounded-xl bg-zinc-800/50 border border-zinc-700 text-sm font-semibold text-zinc-300 hover:border-indigo-500/50 hover:bg-indigo-500/10 transition-all"
-        >
-          Custom
-        </button>
-      </div>
-
-      {showCustom && (
-        <div className="flex items-center gap-2 mt-3">
-          <div className="relative flex-1">
-            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-zinc-500">$</span>
-            <input
-              type="number"
-              min="1"
-              step="1"
-              value={customAmount}
-              onChange={(e) => setCustomAmount(e.target.value)}
-              placeholder="Enter amount"
-              className="w-full rounded-lg bg-zinc-800/50 border border-zinc-700 pl-7 pr-3 py-2.5 text-sm text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
-            />
-          </div>
-          <button
-            onClick={handleCustomTip}
-            disabled={!customAmount || parseFloat(customAmount) < 1}
-            className="px-5 py-2.5 rounded-lg bg-indigo-600 text-white font-semibold text-sm hover:bg-indigo-500 transition-colors disabled:opacity-50 flex items-center gap-2"
-          >
-            <Heart size={14} />
-            Send Tip
-          </button>
-        </div>
-      )}
-    </div>
-  );
-}
