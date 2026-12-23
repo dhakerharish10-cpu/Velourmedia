@@ -98,7 +98,7 @@ function Router() {
           <Loader2 size={36} className="animate-spin text-indigo-500" />
           <div className="text-center">
             <p className="text-base font-semibold text-slate-900 dark:text-white">Redirecting to checkout</p>
-            <p className="text-sm text-slate-400 dark:text-zinc-500 mt-1">You are being securely redirected to Whop...</p>
+            <p className="text-sm text-slate-400 dark:text-zinc-500 mt-1">You are being securely redirected to checkout...</p>
           </div>
         </div>
       </div>
