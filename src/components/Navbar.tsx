@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useStore } from '../lib/store';
 import { useTheme } from '../lib/theme';
 import { UserMenu } from './UserMenu';
@@ -16,7 +17,6 @@ function ThemeToggle({ theme, toggleTheme, size = 18 }: { theme: string; toggleT
     </button>
   );
 }
-import { useState } from 'react';
 
 interface NavbarProps {
   onNavigate: (path: string) => void;
@@ -37,29 +37,61 @@ export function Navbar({ onNavigate, currentPath }: NavbarProps) {
     <header className="sticky top-0 z-50 glass border-b border-slate-200 dark:border-zinc-800">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between">
         <button onClick={() => handleNav('')} className="flex items-center gap-2 group">
-          <img src="/logo.svg" alt="Velour" className="w-9 h-9 rounded-xl object-contain" />
-          <span className="font-bold text-lg text-slate-900 dark:text-white tracking-tight">Velour</span>
+          <img src="/logo.svg" alt="Velour Media" className="w-9 h-9 rounded-xl object-contain" />
+          <span className="font-bold text-lg text-slate-900 dark:text-white tracking-tight">Velour Media</span>
         </button>
 
         <nav className="hidden md:flex items-center gap-1">
           <button
             onClick={() => handleNav('')}
-            className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${currentPath === '' ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-500/10' : 'text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white'}`}
+            className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
+              currentPath === ''
+                ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-500/10'
+                : 'text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white'
+            }`}
           >
-            Discover
+            Catalog
+          </button>
+          <button
+            onClick={() => handleNav('support')}
+            className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
+              currentPath === 'support'
+                ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-500/10'
+                : 'text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            Support
+          </button>
+          <button
+            onClick={() => handleNav('legal')}
+            className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
+              currentPath === 'legal'
+                ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-500/10'
+                : 'text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            Policies
           </button>
           {user && (
             <>
               <button
                 onClick={() => handleNav('dashboard')}
-                className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors flex items-center gap-1.5 ${currentPath === 'dashboard' ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-500/10' : 'text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white'}`}
+                className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors flex items-center gap-1.5 ${
+                  currentPath === 'dashboard'
+                    ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-500/10'
+                    : 'text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
               >
                 <LayoutDashboard size={15} />
                 Dashboard
               </button>
               <button
                 onClick={() => handleNav('library')}
-                className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors flex items-center gap-1.5 ${currentPath === 'library' ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-500/10' : 'text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white'}`}
+                className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors flex items-center gap-1.5 ${
+                  currentPath === 'library'
+                    ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-500/10'
+                    : 'text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
               >
                 <Library size={15} />
                 Library
@@ -69,26 +101,17 @@ export function Navbar({ onNavigate, currentPath }: NavbarProps) {
         </nav>
 
         <div className="hidden md:flex items-center gap-3">
-          {/* Theme toggle — prominent */}
           <ThemeToggle theme={theme} toggleTheme={toggleTheme} />
 
           {user ? (
             <UserMenu onNavigate={onNavigate} />
           ) : (
-            <>
-              <button
-                onClick={() => openAuth('signin')}
-                className="px-4 py-1.5 rounded-lg text-sm font-medium text-slate-700 dark:text-zinc-200 border border-slate-300 dark:border-zinc-700 hover:bg-slate-50 dark:bg-zinc-950 dark:hover:bg-zinc-800 transition-colors"
-              >
-                Sign In
-              </button>
-              <button
-                onClick={() => openAuth('signup')}
-                className="px-4 py-1.5 rounded-lg text-sm font-semibold bg-gradient-brand text-white hover:opacity-90 transition-opacity shadow-sm"
-              >
-                Get Started
-              </button>
-            </>
+            <button
+              onClick={() => openAuth('signin')}
+              className="px-4 py-1.5 rounded-lg text-sm font-medium text-slate-700 dark:text-zinc-200 border border-slate-300 dark:border-zinc-700 hover:bg-slate-50 dark:bg-zinc-950 dark:hover:bg-zinc-800 transition-colors"
+            >
+              Sign In
+            </button>
           )}
         </div>
 
@@ -105,20 +128,41 @@ export function Navbar({ onNavigate, currentPath }: NavbarProps) {
 
       {mobileOpen && (
         <div className="md:hidden border-t border-slate-200 dark:border-zinc-800 px-4 py-3 space-y-1 animate-fade-in glass">
-          <button onClick={() => handleNav('')} className="w-full text-left px-3 py-2 rounded-lg text-sm text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:bg-zinc-950 dark:hover:bg-zinc-800">
-            Discover
+          <button
+            onClick={() => handleNav('')}
+            className="w-full text-left px-3 py-2 rounded-lg text-sm text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:bg-zinc-950 dark:hover:bg-zinc-800"
+          >
+            Catalog
+          </button>
+          <button
+            onClick={() => handleNav('support')}
+            className="w-full text-left px-3 py-2 rounded-lg text-sm text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:bg-zinc-950 dark:hover:bg-zinc-800"
+          >
+            Support
+          </button>
+          <button
+            onClick={() => handleNav('legal')}
+            className="w-full text-left px-3 py-2 rounded-lg text-sm text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:bg-zinc-950 dark:hover:bg-zinc-800"
+          >
+            Policies
           </button>
           {user && (
             <>
-              <button onClick={() => handleNav('dashboard')} className="w-full text-left px-3 py-2 rounded-lg text-sm text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:bg-zinc-950 dark:hover:bg-zinc-800">
+              <button
+                onClick={() => handleNav('dashboard')}
+                className="w-full text-left px-3 py-2 rounded-lg text-sm text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:bg-zinc-950 dark:hover:bg-zinc-800"
+              >
                 Dashboard
               </button>
-              <button onClick={() => handleNav('library')} className="w-full text-left px-3 py-2 rounded-lg text-sm text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:bg-zinc-950 dark:hover:bg-zinc-800">
+              <button
+                onClick={() => handleNav('library')}
+                className="w-full text-left px-3 py-2 rounded-lg text-sm text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:bg-zinc-950 dark:hover:bg-zinc-800"
+              >
                 Library
               </button>
             </>
           )}
-          {/* Theme toggle in mobile menu */}
+
           <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-slate-50 dark:bg-zinc-800/50">
             <span className="text-sm text-slate-600 dark:text-zinc-300 flex items-center gap-2">
               {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
@@ -128,16 +172,25 @@ export function Navbar({ onNavigate, currentPath }: NavbarProps) {
           </div>
 
           {user ? (
-            <button onClick={() => { setMobileOpen(false); onNavigate(''); }} className="w-full text-left px-3 py-2 rounded-lg text-sm text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:bg-zinc-950 dark:hover:bg-zinc-800">
-              Use full menu in Dashboard
+            <button
+              onClick={() => {
+                setMobileOpen(false);
+                onNavigate('dashboard');
+              }}
+              className="w-full text-left px-3 py-2 rounded-lg text-sm text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:bg-zinc-950 dark:hover:bg-zinc-800"
+            >
+              Open Account Menu
             </button>
           ) : (
-            <div className="flex gap-2 pt-2">
-              <button onClick={() => { openAuth('signin'); setMobileOpen(false); }} className="flex-1 px-4 py-2 rounded-lg text-sm font-medium text-slate-700 dark:text-zinc-200 border border-slate-300 dark:border-zinc-700">
+            <div className="pt-2">
+              <button
+                onClick={() => {
+                  openAuth('signin');
+                  setMobileOpen(false);
+                }}
+                className="w-full px-4 py-2 rounded-lg text-sm font-medium text-slate-700 dark:text-zinc-200 border border-slate-300 dark:border-zinc-700"
+              >
                 Sign In
-              </button>
-              <button onClick={() => { openAuth('signup'); setMobileOpen(false); }} className="flex-1 px-4 py-2 rounded-lg text-sm font-semibold bg-gradient-brand text-white">
-                Get Started
               </button>
             </div>
           )}
