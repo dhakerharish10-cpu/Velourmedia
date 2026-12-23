@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
-import { TrendingUp, ImageIcon, ArrowRight, Sparkles } from 'lucide-react';
+import { ImageIcon, ArrowRight, Download } from 'lucide-react';
 
 interface TrendingItem {
   id: string;
@@ -49,21 +49,24 @@ export function TrendingContent({ onNavigate }: { onNavigate: (path: string) => 
       }
       setLoading(false);
     })();
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  // Hidden gracefully while loading resolves empty or if nothing is whitelisted yet
   if (!loading && items.length === 0) return null;
 
   return (
-    <section className="py-24 px-4 sm:px-6 max-w-6xl mx-auto border-b border-zinc-900">
-      <div className="text-center mb-14">
+    <section className="py-20 px-4 sm:px-6 max-w-6xl mx-auto">
+      <div className="text-center mb-12">
         <p className="text-xs font-bold uppercase tracking-wider text-indigo-400 mb-2 flex items-center justify-center gap-1.5">
-          <TrendingUp size={13} /> Trending Now
+          <Download size={13} /> Digital Storefront
         </p>
-        <h2 className="text-3xl sm:text-5xl font-extrabold text-white tracking-tight">Trending Content.</h2>
-        <p className="text-sm sm:text-base text-zinc-400 mt-3 max-w-lg mx-auto">
-          Fresh digital packs from our featured storefronts — ready for instant download.
+        <h2 className="text-3xl sm:text-5xl font-extrabold text-white tracking-tight">
+          Featured Digital Catalog.
+        </h2>
+        <p className="text-sm sm:text-base text-zinc-400 mt-3 max-w-xl mx-auto">
+          Original Safe-for-Work (SFW) digital packs produced by Velour Media LLC — one-time USD checkout and instant digital download.
         </p>
       </div>
 
@@ -92,29 +95,30 @@ export function TrendingContent({ onNavigate }: { onNavigate: (path: string) => 
                       src={cover}
                       alt={item.title}
                       loading="lazy"
-                      className={`w-full h-full object-cover brightness-95 contrast-105 transition-transform duration-500 group-hover:scale-105 ${isImage ? '' : 'opacity-80'}`}
+                      className={`w-full h-full object-cover brightness-95 contrast-105 transition-transform duration-500 group-hover:scale-105 ${
+                        isImage ? '' : 'opacity-80'
+                      }`}
                     />
                   ) : (
                     <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-zinc-900 via-zinc-950 to-black">
                       <ImageIcon size={30} className="text-zinc-700" />
                     </div>
                   )}
-                  <div className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-black/60 backdrop-blur-md text-[11px] font-semibold text-zinc-100 flex items-center gap-1">
-                    <Sparkles size={10} className="text-indigo-300" />
+                  <div className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-md text-[11px] font-semibold text-zinc-100">
                     {isImage ? 'Photo Pack' : 'Media Pack'}
                   </div>
                   <div className="absolute bottom-3 right-3 px-3 py-1 rounded-full bg-indigo-600 text-white text-xs font-bold shadow-lg">
-                    {priceNum > 0 ? `$${priceNum.toFixed(2)}` : 'Free'}
+                    {priceNum > 0 ? `$${priceNum.toFixed(2)} USD` : 'Free'}
                   </div>
                 </button>
 
                 <div className="p-5 flex flex-col flex-1">
                   <h3 className="font-bold text-white text-base leading-snug line-clamp-1">{item.title}</h3>
-                  <p className="text-xs text-zinc-400 mt-1.5 line-clamp-1 leading-relaxed">
-                    {item.description?.trim() || 'Exclusive digital download pack.'}
+                  <p className="text-xs text-zinc-400 mt-1.5 line-clamp-2 leading-relaxed">
+                    {item.description?.trim() || 'Original SFW digital pack delivered via instant download.'}
                   </p>
                   <p className="text-[11px] text-zinc-500 mt-2 truncate">
-                    by <span className="text-zinc-300 font-medium">{item.display_name || item.username || 'Creator'}</span>
+                    Sold by <span className="text-zinc-300 font-medium">Velour Media LLC</span>
                   </p>
 
                   <button
@@ -122,7 +126,7 @@ export function TrendingContent({ onNavigate }: { onNavigate: (path: string) => 
                     onClick={() => onNavigate(detailPath)}
                     className="mt-4 w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs transition-all flex items-center justify-center gap-1.5 shadow-lg shadow-indigo-600/20"
                   >
-                    {priceNum > 0 ? 'Unlock' : 'View Pack'} <ArrowRight size={13} />
+                    {priceNum > 0 ? 'View & Purchase' : 'View Pack'} <ArrowRight size={13} />
                   </button>
                 </div>
               </div>
