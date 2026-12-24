@@ -1,0 +1,3 @@
+export interface CheckoutInput { contentId: string; shortCode?: string | null; creatorId: string; priceUsd: number; buyerId: string | null; claimHash: string; successUrl: string; cancelUrl: string; }
+export interface WebhookResult { eventType: 'payment_succeeded' | 'refunded' | 'disputed' | 'ignored'; provider: string; paymentId: string | null; amountUsd?: number; buyerEmail?: string | null; metadata?: { content_id?: string; creator_id?: string; buyer_id?: string; claim_hash?: string; price?: string; }; rawEventType?: string; }
+export interface PaymentProvider { name: string; createCheckout(input: CheckoutInput): Promise<{ url: string }>; verifyAndParseWebhook(req: Request): Promise<WebhookResult>; }
