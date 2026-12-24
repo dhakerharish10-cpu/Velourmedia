@@ -35,39 +35,21 @@ export function ContentCard({ content, onNavigate }: ContentCardProps) {
     ? content.thumbnail_url
     : content.thumbnail_url || content.media_url;
 
-  const handlePayment = async (e: React.MouseEvent) => {
+  const handlePayment = (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (paying) return;
-    setPaying(true);
-    try {
-      const guestDeviceId = getGuestDeviceId();
-
-      const { data, error } = await supabase.functions.invoke('create-checkout', {
-        body: {
-          kind: 'content',
-          content_id: content.id,
-          creator_id: content.creator_id,
-          short_code: (content as any).short_code || '',
-          guest_device_id: guestDeviceId,
-        },
-      });
-
-      const checkoutUrl = data?.url || data?.invoice_url;
-      if (error || !checkoutUrl) {
-        throw error ?? new Error('No checkout URL received');
-      }
-
-      if (data?.claim) {
-        try { localStorage.setItem(`claim:${content.id}`, data.claim); } catch { }
-      }
-
-      window.location.href = checkoutUrl;
-    } catch (err) {
-      console.error(err);
-      addToast('Could not start checkout. Please try again.', 'error');
-    } finally {
-      setPaying(false);
-    }
+    // Whop checkout temporarily disabled — new payment processor coming soon.
+    // const guestDeviceId = getGuestDeviceId();
+    // const { data, error } = await supabase.functions.invoke('create-checkout', {
+    //   body: { kind: 'content', content_id: content.id, creator_id: content.creator_id, short_code: (content as any).short_code || '', guest_device_id: guestDeviceId },
+    // });
+    // const checkoutUrl = data?.url || data?.invoice_url;
+    // if (error || !checkoutUrl) throw error ?? new Error('No checkout URL received');
+    // if (data?.claim) { try { localStorage.setItem(`claim:${content.id}`, data.claim); } catch { } }
+    // window.location.href = checkoutUrl;
+    addToast(
+      'Checkout launching soon — we are currently finalizing our payment processor setup. Digital media packs will be available for purchase shortly.',
+      'info'
+    );
   };
 
   const open = () => {
@@ -117,7 +99,7 @@ export function ContentCard({ content, onNavigate }: ContentCardProps) {
               disabled={paying}
               className="px-3 py-1.5 rounded-lg bg-gradient-brand text-white text-xs font-semibold shadow-lg hover:opacity-90 disabled:opacity-50"
             >
-              {paying ? 'Starting...' : `Unlock Now for $${price.toFixed(2)}`}
+              {paying ? 'Starting...' : `Buy Pack for ${price.toFixed(2)}`}
             </button>
           </div>
         )}
