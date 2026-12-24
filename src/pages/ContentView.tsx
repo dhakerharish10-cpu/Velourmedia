@@ -569,7 +569,7 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
                         ${priceDisplay}
                       </p>
                       <p className="text-[11px] font-medium text-white/70 uppercase tracking-wider">
-                        One-time USD · Instant Digital Download
+                        One-time USD · Instant Online Access
                       </p>
                     </div>
 
@@ -621,7 +621,7 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
 
               <div className="flex items-center gap-2 mb-2.5 flex-wrap">
                 <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-[11px] font-semibold text-emerald-400">
-                  Instant Digital Download
+                  Instant Online Access
                 </span>
                 {content.media_count > 1 && (
                   <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/25 text-[11px] font-semibold text-indigo-400">
@@ -718,7 +718,7 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
                   Contact Us
                 </button>
                 <p className="text-[11px] text-zinc-500">
-                  Response within 24–48 business hours for order or download issues.
+                  Response within 24–48 business hours for order or access issues.
                 </p>
               </div>
             </div>

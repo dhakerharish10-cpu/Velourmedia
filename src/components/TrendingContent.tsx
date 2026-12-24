@@ -66,7 +66,7 @@ export function TrendingContent({ onNavigate }: { onNavigate: (path: string) => 
           Featured Digital Catalog.
         </h2>
         <p className="text-sm sm:text-base text-zinc-400 mt-3 max-w-xl mx-auto">
-          Original Safe-for-Work (SFW) digital packs produced by Velour Media LLC — one-time USD checkout and instant digital download.
+          Original Safe-for-Work (SFW) digital packs produced by Velour Media LLC — one-time USD checkout and instant online access.
         </p>
       </div>
 
@@ -115,7 +115,7 @@ export function TrendingContent({ onNavigate }: { onNavigate: (path: string) => 
                 <div className="p-5 flex flex-col flex-1">
                   <h3 className="font-bold text-white text-base leading-snug line-clamp-1">{item.title}</h3>
                   <p className="text-xs text-zinc-400 mt-1.5 line-clamp-2 leading-relaxed">
-                    {item.description?.trim() || 'Original SFW digital pack delivered via instant download.'}
+                    {item.description?.trim() || 'Original SFW digital pack delivered via instant online access.'}
                   </p>
                   <p className="text-[11px] text-zinc-500 mt-2 truncate">
                     Sold by <span className="text-zinc-300 font-medium">Velour Media LLC</span>
