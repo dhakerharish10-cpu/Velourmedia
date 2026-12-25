@@ -37,7 +37,7 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
   const { user, isUnlocked, refreshPurchases, addToast } = useStore();
   const [content, setContent] = useState<Content | null>(null);
   const [creator, setCreator] = useState<Profile | null>(null);
-  const [isTrendingCreator, setIsTrendingCreator] = useState(false);
+  const [isTrendingCreator, setIsTrendingCreator] = useState(true);
   const [mediaItems, setMediaItems] = useState<ContentMedia[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -52,7 +52,7 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
   useEffect(() => {
     setUnlockedMedia(null);
     setCreator(null);
-    setIsTrendingCreator(false);
+    setIsTrendingCreator(true);
     setMediaItems([]);
     setActiveIndex(0);
     setJustPurchased(false);
@@ -109,28 +109,42 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
 
       const tasks: Promise<void>[] = [];
 
-      if (contentData.creator_id) {
-        tasks.push(
-          (async () => {
-            const [{ data: isTrending, error: trendingErr }, { data: profileData }] = await Promise.all([
-              supabase.rpc('is_trending_creator', { p_creator_id: contentData.creator_id }),
-              supabase
-                .from('public_profiles')
-                .select('*')
-                .eq('id', contentData.creator_id)
-                .maybeSingle(),
-            ]);
+      tasks.push(
+        (async () => {
+          const [trendingListRes, trendingCreatorRes, profileRes] = await Promise.all([
+            supabase.rpc('get_trending_public_content'),
+            contentData.creator_id
+              ? supabase.rpc('is_trending_creator', { p_creator_id: contentData.creator_id })
+              : Promise.resolve({ data: true, error: null }),
+            contentData.creator_id
+              ? supabase
+                  .from('public_profiles')
+                  .select('*')
+                  .eq('id', contentData.creator_id)
+                  .maybeSingle()
+              : Promise.resolve({ data: null, error: null }),
+          ]);
 
-            if (!active) return;
-            if (trendingErr) {
-              console.error('is_trending_creator check failed:', trendingErr.message);
-            }
-            const trending = trendingErr ? true : Boolean(isTrending);
-            setIsTrendingCreator(trending);
-            setCreator(trending ? null : ((profileData as unknown as Profile) ?? null));
-          })()
-        );
-      }
+          if (!active) return;
+
+          if (trendingCreatorRes.error) {
+            console.error('is_trending_creator check failed:', trendingCreatorRes.error.message);
+          }
+
+          const inTrendingList = trendingListRes.error
+            ? true
+            : Array.isArray(trendingListRes.data) &&
+              trendingListRes.data.some((item: { id?: string }) => item.id === contentData.id);
+
+          const isWhitelistedCreator = trendingCreatorRes.error
+            ? true
+            : Boolean(trendingCreatorRes.data);
+
+          const isBrandPost = inTrendingList || isWhitelistedCreator;
+          setIsTrendingCreator(isBrandPost);
+          setCreator(isBrandPost ? null : ((profileRes.data as unknown as Profile) ?? null));
+        })()
+      );
 
       if (contentData.media_count > 1) {
         tasks.push(
@@ -141,9 +155,7 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
         );
       }
 
-      if (tasks.length > 0) {
-        await Promise.all(tasks);
-      }
+      await Promise.all(tasks);
 
       if (active) setLoading(false);
     })();
@@ -323,8 +335,9 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
 
   const showBrandAttribution = isTrendingCreator || !creator;
   const creatorDisplayName = creator?.display_name || creator?.username || '';
+  const canOpenProfile = !showBrandAttribution && !!creator?.username;
   const openCreatorProfile = () => {
-    if (!showBrandAttribution && creator?.username) {
+    if (canOpenProfile && creator?.username) {
       onNavigate(`c/${encodeURIComponent(creator.username)}`);
     }
   };
@@ -489,7 +502,7 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
                   <span>VELOURMEDIA</span>
                   <VerifiedBadge size={14} />
                 </div>
-              ) : (
+              ) : canOpenProfile ? (
                 <button
                   type="button"
                   onClick={openCreatorProfile}
@@ -498,6 +511,11 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
                   <span>{creatorDisplayName}</span>
                   <VerifiedBadge size={14} />
                 </button>
+              ) : (
+                <div className="inline-flex items-center gap-1.5 text-sm text-indigo-400 mt-1">
+                  <span>{creatorDisplayName}</span>
+                  <VerifiedBadge size={14} />
+                </div>
               )}
               {content.description && (
                 <p className="text-sm text-zinc-300 mt-3 leading-relaxed">{content.description}</p>
@@ -677,7 +695,8 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
                 <button
                   type="button"
                   onClick={openCreatorProfile}
-                  className="w-full flex items-center gap-3 text-left group rounded-xl -m-1.5 p-1.5 hover:bg-white/[0.04] transition-colors"
+                  disabled={!canOpenProfile}
+                  className="w-full flex items-center gap-3 text-left group rounded-xl -m-1.5 p-1.5 hover:bg-white/[0.04] transition-colors disabled:hover:bg-transparent disabled:cursor-default"
                 >
                   <div className="w-11 h-11 rounded-full bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center overflow-hidden ring-2 ring-zinc-800 shrink-0">
                     {creator?.avatar_url ? (
@@ -700,15 +719,19 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
                       </p>
                       <VerifiedBadge size={16} />
                     </div>
-                    <p className="text-xs text-zinc-500 truncate">
-                      @{creator?.username} · View profile
-                    </p>
+                    {creator?.username && (
+                      <p className="text-xs text-zinc-500 truncate">
+                        @{creator.username} · View profile
+                      </p>
+                    )}
                   </div>
 
-                  <ChevronRight
-                    size={18}
-                    className="text-zinc-500 group-hover:text-white group-hover:translate-x-0.5 transition-all shrink-0"
-                  />
+                  {canOpenProfile && (
+                    <ChevronRight
+                      size={18}
+                      className="text-zinc-500 group-hover:text-white group-hover:translate-x-0.5 transition-all shrink-0"
+                    />
+                  )}
                 </button>
               )}
 
