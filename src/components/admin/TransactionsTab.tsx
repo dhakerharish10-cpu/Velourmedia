@@ -1,10 +1,22 @@
 import { useEffect, useState, useMemo, useCallback } from 'react';
 import { supabase } from '../../lib/supabase';
 import {
-  Receipt, TrendingUp, DollarSign, Users, AlertTriangle, RotateCcw, X, Loader2,
+  Receipt,
+  TrendingUp,
+  DollarSign,
+  Users,
+  AlertTriangle,
+  RotateCcw,
+  X,
+  Loader2,
+  Search,
+  Clock,
+  CheckCircle2,
+  Copy,
+  Check,
 } from 'lucide-react';
 
-interface MergedTransaction {
+interface TransactionRow {
   id: string;
   date: string;
   content_title: string | null;
@@ -14,10 +26,13 @@ interface MergedTransaction {
   buyer_email: string | null;
   buyer_id: string | null;
   payment_id: string | null;
+  payment_provider: string;
+  status: string;
   amount: number;
   platform_fee: number;
   creator_earnings: number;
-  source: 'purchases' | 'transactions';
+  is_cleared: boolean;
+  days_left: number;
 }
 
 interface ChargebackRecord {
@@ -33,18 +48,33 @@ interface ChargebackRecord {
 
 interface TransactionsTabProps {
   purchases?: Array<Record<string, unknown>>;
+  onChargebackChange?: () => void;
 }
 
-export function TransactionsTab({ purchases: propPurchases }: TransactionsTabProps) {
-  const [rows, setRows] = useState<MergedTransaction[]>([]);
+type TxFilter = 'all' | 'hold' | 'cleared' | 'disputed';
+
+const HOLD_DAYS = 7;
+
+function computeHold(isoDate: string): { is_cleared: boolean; days_left: number } {
+  const clearAt = new Date(isoDate).getTime() + HOLD_DAYS * 24 * 60 * 60 * 1000;
+  const diff = clearAt - Date.now();
+  if (diff <= 0) return { is_cleared: true, days_left: 0 };
+  return { is_cleared: false, days_left: Math.ceil(diff / (24 * 60 * 60 * 1000)) };
+}
+
+export function TransactionsTab({ onChargebackChange }: TransactionsTabProps) {
+  const [rows, setRows] = useState<TransactionRow[]>([]);
   const [chargebacks, setChargebacks] = useState<ChargebackRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState<TxFilter>('all');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Chargeback Modal State
-  const [selectedTx, setSelectedTx] = useState<MergedTransaction | null>(null);
+  const [selectedTx, setSelectedTx] = useState<TransactionRow | null>(null);
   const [cbType, setCbType] = useState<'deducted' | 'refunded'>('deducted');
   const [cbAmount, setCbAmount] = useState('');
-  const [cbReason, setCbReason] = useState('Dispute / Chargeback');
+  const [cbReason, setCbReason] = useState('Buyer Dispute / Chargeback');
   const [savingCb, setSavingCb] = useState(false);
   const [cbError, setCbError] = useState<string | null>(null);
   const [undoLoadingId, setUndoLoadingId] = useState<string | null>(null);
@@ -52,9 +82,8 @@ export function TransactionsTab({ purchases: propPurchases }: TransactionsTabPro
   const load = useCallback(async () => {
     setLoading(true);
 
-    const [purchRes, txRes, contentRes, profileRes, cbRes] = await Promise.all([
+    const [purchRes, contentRes, profileRes, cbRes] = await Promise.all([
       supabase.from('purchases').select('*').order('created_at', { ascending: false }),
-      supabase.from('transactions').select('*').order('created_at', { ascending: false }),
       supabase.from('content').select('id, title, creator_id'),
       supabase.from('profiles').select('id, username, owner_id'),
       supabase.from('chargebacks').select('*').order('created_at', { ascending: false }),
@@ -76,133 +105,74 @@ export function TransactionsTab({ purchases: propPurchases }: TransactionsTabPro
       });
     });
 
-    const merged: MergedTransaction[] = [];
-    const seenPaymentIds = new Set<string>();
-
+    const parsed: TransactionRow[] = [];
     for (const p of (purchRes.data || []) as Array<Record<string, unknown>>) {
-      const pid = (p.payment_id as string | null) || null;
-      if (pid) seenPaymentIds.add(pid);
-
       const contentInfo = p.content_id ? contentMap.get(p.content_id as string) : null;
       const creatorId = contentInfo?.creator_id || null;
       const profInfo = creatorId ? profileMap.get(creatorId) : null;
 
       const amount = Number(p.amount_paid || 0);
-      const platformFee = Number(p.platform_fee || Math.round(amount * 0.3 * 100) / 100);
-      const creatorEarnings = Number(p.net_to_creator || Math.round((amount - platformFee) * 100) / 100);
+      const storedFee = Number(p.platform_fee);
+      const storedNet = Number(p.net_to_creator);
+      const platformFee =
+        Number.isFinite(storedFee) && storedFee > 0
+          ? storedFee
+          : Math.round(amount * 0.3 * 100) / 100;
+      const creatorEarnings =
+        Number.isFinite(storedNet) && storedNet > 0
+          ? storedNet
+          : Math.round((amount - platformFee) * 100) / 100;
 
-      merged.push({
-        id: p.id as string,
-        date: p.created_at as string,
+      const dateStr = String(p.created_at);
+      const hold = computeHold(dateStr);
+
+      parsed.push({
+        id: String(p.id),
+        date: dateStr,
         content_title: contentInfo?.title || null,
         creator_id: creatorId,
         creator_owner_id: profInfo?.owner_id || null,
         creator_username: profInfo?.username || null,
         buyer_email: (p.buyer_email as string) || null,
         buyer_id: (p.buyer_id as string) || null,
-        payment_id: pid,
+        payment_id: (p.payment_id as string) || null,
+        payment_provider: String(p.payment_provider || 'stripe'),
+        status: String(p.status || 'active'),
         amount,
         platform_fee: platformFee,
         creator_earnings: creatorEarnings,
-        source: 'purchases',
+        is_cleared: hold.is_cleared,
+        days_left: hold.days_left,
       });
     }
 
-    for (const t of (txRes.data || []) as Array<Record<string, unknown>>) {
-      const pid = (t.payment_id as string | null) || null;
-      if (pid && seenPaymentIds.has(pid)) continue;
-      if (pid) seenPaymentIds.add(pid);
-
-      const contentInfo = t.content_id ? contentMap.get(t.content_id as string) : null;
-      const creatorId = (t.creator_id as string) || contentInfo?.creator_id || null;
-      const profInfo = creatorId ? profileMap.get(creatorId) : null;
-
-      let resolvedAmount = Number(t.amount || 0);
-      let platformFee = Number(t.platform_earnings || 0);
-      let creatorEarnings = Number(t.creator_earnings || 0);
-
-      if (resolvedAmount === 0 || (platformFee === 0 && creatorEarnings === 0)) {
-        const raw = t.raw_payload as Record<string, unknown> | undefined;
-        const rawData = raw?.data as Record<string, unknown> | undefined;
-        const netAmount = rawData ? Number(rawData.net_amount || 0) : 0;
-        const initialPrice = rawData ? Number(rawData.initial_price || 0) : 0;
-        if (netAmount > 0) resolvedAmount = netAmount;
-        else if (initialPrice > 0) resolvedAmount = initialPrice;
-        if (platformFee === 0) platformFee = Math.round(resolvedAmount * 0.3 * 100) / 100;
-        if (creatorEarnings === 0) creatorEarnings = Math.round(resolvedAmount * 0.7 * 100) / 100;
-      }
-
-      const raw = t.raw_payload as Record<string, unknown> | undefined;
-      const rawData = raw?.data as Record<string, unknown> | undefined;
-
-      merged.push({
-        id: t.id as string,
-        date: t.created_at as string,
-        content_title: contentInfo?.title || (rawData?.title as string) || null,
-        creator_id: creatorId,
-        creator_owner_id: profInfo?.owner_id || null,
-        creator_username: profInfo?.username || null,
-        buyer_email: (rawData?.user_email as string) || null,
-        buyer_id: (t.buyer_id as string) || null,
-        payment_id: pid,
-        amount: resolvedAmount,
-        platform_fee: platformFee,
-        creator_earnings: creatorEarnings,
-        source: 'transactions',
-      });
-    }
-
-    if (propPurchases) {
-      for (const p of propPurchases) {
-        const pid = (p.payment_id as string | null) || null;
-        if (pid && seenPaymentIds.has(pid)) continue;
-        if (merged.some((m) => m.id === p.id)) continue;
-
-        const contentInfo = p.content_id ? contentMap.get(p.content_id as string) : null;
-        const creatorId = contentInfo?.creator_id || null;
-        const profInfo = creatorId ? profileMap.get(creatorId) : null;
-        const amount = Number(p.amount_paid || 0);
-        const platformFee = Number(p.platform_fee || Math.round(amount * 0.3 * 100) / 100);
-
-        merged.push({
-          id: p.id as string,
-          date: p.created_at as string,
-          content_title: contentInfo?.title || null,
-          creator_id: creatorId,
-          creator_owner_id: profInfo?.owner_id || null,
-          creator_username: profInfo?.username || null,
-          buyer_email: (p.buyer_email as string) || null,
-          buyer_id: (p.buyer_id as string) || null,
-          payment_id: pid,
-          amount,
-          platform_fee: platformFee,
-          creator_earnings: Number(p.net_to_creator || Math.round((amount - platformFee) * 100) / 100),
-          source: 'purchases',
-        });
-      }
-    }
-
-    merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-    setRows(merged);
+    setRows(parsed);
     if (!cbRes.error && cbRes.data) {
       setChargebacks(cbRes.data as ChargebackRecord[]);
     }
     setLoading(false);
-  }, [propPurchases]);
+  }, []);
 
   useEffect(() => {
     load();
   }, [load]);
 
-  const findChargebackForTx = (r: MergedTransaction) => {
-    return chargebacks.find(
-      (cb) =>
-        (r.source === 'purchases' && cb.purchase_id === r.id) ||
-        (r.payment_id && cb.payment_id === r.payment_id)
-    );
+  const findChargebackForTx = useCallback(
+    (r: TransactionRow) => {
+      return chargebacks.find(
+        (cb) => cb.purchase_id === r.id || (r.payment_id && cb.payment_id === r.payment_id)
+      );
+    },
+    [chargebacks]
+  );
+
+  const handleCopy = (val: string) => {
+    navigator.clipboard.writeText(val);
+    setCopiedId(val);
+    setTimeout(() => setCopiedId(null), 1500);
   };
 
-  const openChargebackModal = (tx: MergedTransaction) => {
+  const openChargebackModal = (tx: TransactionRow) => {
     setSelectedTx(tx);
     setCbType('deducted');
     setCbAmount(tx.creator_earnings.toFixed(2));
@@ -228,8 +198,8 @@ export function TransactionsTab({ purchases: propPurchases }: TransactionsTabPro
 
     const { error } = await supabase.from('chargebacks').insert({
       creator_profile_id: selectedTx.creator_id,
-      owner_user_id: selectedTx.creator_owner_id,
-      purchase_id: selectedTx.source === 'purchases' ? selectedTx.id : null,
+      owner_user_id: selectedTx.creator_owner_id || selectedTx.creator_id,
+      purchase_id: selectedTx.id,
       payment_id: selectedTx.payment_id,
       post_title: selectedTx.content_title || 'Unlocked Post',
       gross_amount: selectedTx.amount,
@@ -248,6 +218,7 @@ export function TransactionsTab({ purchases: propPurchases }: TransactionsTabPro
 
     setSelectedTx(null);
     await load();
+    onChargebackChange?.();
   };
 
   const handleUndoChargeback = async (cbId: string) => {
@@ -256,16 +227,38 @@ export function TransactionsTab({ purchases: propPurchases }: TransactionsTabPro
     await supabase.from('chargebacks').delete().eq('id', cbId);
     setUndoLoadingId(null);
     await load();
+    onChargebackChange?.();
   };
 
+  const filteredRows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return rows.filter((r) => {
+      const cb = findChargebackForTx(r);
+      const isDisputed = Boolean(cb) || r.status === 'refunded' || r.status === 'disputed';
+
+      if (filter === 'hold' && (r.is_cleared || isDisputed)) return false;
+      if (filter === 'cleared' && (!r.is_cleared || isDisputed)) return false;
+      if (filter === 'disputed' && !isDisputed) return false;
+
+      if (!q) return true;
+      return (
+        (r.creator_username || '').toLowerCase().includes(q) ||
+        (r.content_title || '').toLowerCase().includes(q) ||
+        (r.buyer_email || '').toLowerCase().includes(q) ||
+        (r.payment_id || '').toLowerCase().includes(q)
+      );
+    });
+  }, [rows, search, filter, findChargebackForTx]);
+
   const totals = useMemo(() => {
-    const base = rows.reduce(
+    const activeRows = rows.filter((r) => r.status === 'active' || r.status === 'completed');
+    const base = activeRows.reduce(
       (acc, r) => ({
         gross: acc.gross + r.amount,
         platform: acc.platform + r.platform_fee,
         creator: acc.creator + r.creator_earnings,
       }),
-      { gross: 0, platform: 0, creator: 0 },
+      { gross: 0, platform: 0, creator: 0 }
     );
     const totalChargebacks = chargebacks
       .filter((cb) => cb.status === 'deducted' || cb.status === 'refunded')
@@ -282,17 +275,19 @@ export function TransactionsTab({ purchases: propPurchases }: TransactionsTabPro
         <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-4 shadow-sm">
           <DollarSign size={16} className="text-slate-500 dark:text-zinc-400 mb-2" />
           <p className="text-2xl font-bold text-slate-900 dark:text-white">{fmt(totals.gross)}</p>
-          <p className="text-xs text-slate-400 dark:text-zinc-500">Gross Volume</p>
+          <p className="text-xs text-slate-400 dark:text-zinc-500">Stripe Gross Volume</p>
         </div>
         <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-4 shadow-sm">
           <TrendingUp size={16} className="text-indigo-600 dark:text-indigo-400 mb-2" />
           <p className="text-2xl font-bold text-indigo-600 dark:text-indigo-400">{fmt(totals.platform)}</p>
-          <p className="text-xs text-slate-400 dark:text-zinc-500">Platform Fee</p>
+          <p className="text-xs text-slate-400 dark:text-zinc-500">Platform Share (30%)</p>
         </div>
         <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-4 shadow-sm">
           <Users size={16} className="text-emerald-600 dark:text-emerald-400 mb-2" />
-          <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">{fmt(totals.creator - totals.totalChargebacks)}</p>
-          <p className="text-xs text-slate-400 dark:text-zinc-500">Net Creator Earnings</p>
+          <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
+            {fmt(Math.max(0, totals.creator - totals.totalChargebacks))}
+          </p>
+          <p className="text-xs text-slate-400 dark:text-zinc-500">Net Creator Share (70%)</p>
         </div>
         <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-4 shadow-sm">
           <AlertTriangle size={16} className="text-rose-500 mb-2" />
@@ -301,21 +296,64 @@ export function TransactionsTab({ purchases: propPurchases }: TransactionsTabPro
         </div>
       </div>
 
-      <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-5 shadow-sm">
-        <div className="flex items-center justify-between mb-4">
+      <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-5 shadow-sm space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Receipt size={18} className="text-indigo-600 dark:text-indigo-400" />
-            <h3 className="text-base font-semibold text-slate-900 dark:text-white">Transaction History</h3>
+            <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+              Stripe Transactions
+            </h3>
+            <span className="text-xs text-slate-400 dark:text-zinc-500">
+              ({filteredRows.length})
+            </span>
           </div>
-          <span className="text-xs text-slate-400 dark:text-zinc-500">{rows.length} records</span>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search creator, buyer, ID..."
+                className="w-full sm:w-56 rounded-xl bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 pl-8 pr-3 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-indigo-500"
+              />
+            </div>
+
+            <div className="flex gap-1">
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'hold', label: '7d Hold' },
+                  { id: 'cleared', label: 'Cleared' },
+                  { id: 'disputed', label: 'Disputed' },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setFilter(f.id)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                    filter === f.id
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
 
         {loading ? (
           <div className="py-12 text-center text-slate-400 dark:text-zinc-500">Loading transactions...</div>
-        ) : rows.length === 0 ? (
+        ) : filteredRows.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-12 text-center">
             <Receipt size={28} className="text-slate-300 dark:text-zinc-600 mb-2" />
-            <p className="text-sm text-slate-400 dark:text-zinc-500">No transactions yet. Use "Sync Now" to import from Whop.</p>
+            <p className="text-sm text-slate-400 dark:text-zinc-500">
+              No matching Stripe transactions found.
+            </p>
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -326,19 +364,20 @@ export function TransactionsTab({ purchases: propPurchases }: TransactionsTabPro
                   <th className="py-3 px-3 font-medium text-slate-500 dark:text-zinc-400">Content</th>
                   <th className="py-3 px-3 font-medium text-slate-500 dark:text-zinc-400">Creator</th>
                   <th className="py-3 px-3 font-medium text-slate-500 dark:text-zinc-400">Buyer</th>
-                  <th className="py-3 px-3 font-medium text-slate-500 dark:text-zinc-400">Gateway ID</th>
+                  <th className="py-3 px-3 font-medium text-slate-500 dark:text-zinc-400">Payment ID</th>
+                  <th className="py-3 px-3 font-medium text-slate-500 dark:text-zinc-400">Settlement</th>
                   <th className="py-3 px-3 font-medium text-slate-500 dark:text-zinc-400 text-right">Gross</th>
-                  <th className="py-3 px-3 font-medium text-slate-500 dark:text-zinc-400 text-right">Creator Share</th>
-                  <th className="py-3 px-3 font-medium text-slate-500 dark:text-zinc-400 text-right">Platform Fee</th>
-                  <th className="py-3 px-3 font-medium text-slate-500 dark:text-zinc-400 text-right">Dispute / Refund</th>
+                  <th className="py-3 px-3 font-medium text-slate-500 dark:text-zinc-400 text-right">Creator (70%)</th>
+                  <th className="py-3 px-3 font-medium text-slate-500 dark:text-zinc-400 text-right">Platform (30%)</th>
+                  <th className="py-3 px-3 font-medium text-slate-500 dark:text-zinc-400 text-right">Action</th>
                 </tr>
               </thead>
               <tbody>
-                {rows.map((r) => {
+                {filteredRows.map((r) => {
                   const existingCb = findChargebackForTx(r);
                   return (
                     <tr
-                      key={`${r.source}-${r.id}`}
+                      key={r.id}
                       className={`border-b border-slate-100 dark:border-zinc-800/50 ${
                         existingCb
                           ? 'bg-rose-50/40 dark:bg-rose-950/15'
@@ -349,7 +388,9 @@ export function TransactionsTab({ purchases: propPurchases }: TransactionsTabPro
                         {new Date(r.date).toLocaleDateString()}
                       </td>
                       <td className="py-3 px-3">
-                        <p className="font-medium text-slate-900 dark:text-white truncate max-w-[160px]">{r.content_title || 'Unknown'}</p>
+                        <p className="font-medium text-slate-900 dark:text-white truncate max-w-[160px]">
+                          {r.content_title || 'Unknown'}
+                        </p>
                       </td>
                       <td className="py-3 px-3 text-xs text-slate-600 dark:text-zinc-300">
                         {r.creator_username ? `@${r.creator_username}` : '—'}
@@ -357,12 +398,45 @@ export function TransactionsTab({ purchases: propPurchases }: TransactionsTabPro
                       <td className="py-3 px-3 text-xs font-mono text-slate-600 dark:text-zinc-300 max-w-[140px] truncate">
                         {r.buyer_email || (r.buyer_id ? r.buyer_id.slice(0, 10) + '…' : 'Guest')}
                       </td>
-                      <td className="py-3 px-3 text-xs font-mono text-slate-500 dark:text-zinc-400">
-                        {r.payment_id ? r.payment_id.slice(0, 16) : '—'}
+                      <td className="py-3 px-3 text-xs font-mono text-slate-500 dark:text-zinc-400 whitespace-nowrap">
+                        {r.payment_id ? (
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(r.payment_id!)}
+                            className="inline-flex items-center gap-1 hover:text-indigo-600 dark:hover:text-indigo-400"
+                            title="Copy Stripe Payment ID"
+                          >
+                            {r.payment_id.slice(0, 14)}…
+                            {copiedId === r.payment_id ? <Check size={11} className="text-emerald-500" /> : <Copy size={11} />}
+                          </button>
+                        ) : (
+                          '—'
+                        )}
                       </td>
-                      <td className="py-3 px-3 text-right font-semibold text-slate-900 dark:text-white">{fmt(r.amount)}</td>
-                      <td className="py-3 px-3 text-right text-emerald-600 dark:text-emerald-400">{fmt(r.creator_earnings)}</td>
-                      <td className="py-3 px-3 text-right text-indigo-600 dark:text-indigo-400">{fmt(r.platform_fee)}</td>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        {r.status === 'refunded' || r.status === 'disputed' ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-rose-100 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400 capitalize">
+                            {r.status}
+                          </span>
+                        ) : r.is_cleared ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400">
+                            <CheckCircle2 size={11} /> Cleared
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-400">
+                            <Clock size={11} /> Hold ({r.days_left}d)
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 text-right font-semibold text-slate-900 dark:text-white">
+                        {fmt(r.amount)}
+                      </td>
+                      <td className="py-3 px-3 text-right text-emerald-600 dark:text-emerald-400">
+                        {fmt(r.creator_earnings)}
+                      </td>
+                      <td className="py-3 px-3 text-right text-indigo-600 dark:text-indigo-400">
+                        {fmt(r.platform_fee)}
+                      </td>
                       <td className="py-3 px-3 text-right whitespace-nowrap">
                         {existingCb ? (
                           <div className="inline-flex items-center gap-1.5">
@@ -401,11 +475,21 @@ export function TransactionsTab({ purchases: propPurchases }: TransactionsTabPro
               </tbody>
               <tfoot>
                 <tr className="border-t-2 border-slate-200 dark:border-zinc-700">
-                  <td colSpan={5} className="py-3 px-3 text-right text-sm font-medium text-slate-500 dark:text-zinc-400">Totals:</td>
-                  <td className="py-3 px-3 text-right font-bold text-slate-900 dark:text-white">{fmt(totals.gross)}</td>
-                  <td className="py-3 px-3 text-right font-bold text-emerald-600 dark:text-emerald-400">{fmt(totals.creator)}</td>
-                  <td className="py-3 px-3 text-right font-bold text-indigo-600 dark:text-indigo-400">{fmt(totals.platform)}</td>
-                  <td className="py-3 px-3 text-right font-bold text-rose-600 dark:text-rose-400">-{fmt(totals.totalChargebacks)}</td>
+                  <td colSpan={6} className="py-3 px-3 text-right text-sm font-medium text-slate-500 dark:text-zinc-400">
+                    Filtered Totals:
+                  </td>
+                  <td className="py-3 px-3 text-right font-bold text-slate-900 dark:text-white">
+                    {fmt(filteredRows.reduce((s, r) => s + r.amount, 0))}
+                  </td>
+                  <td className="py-3 px-3 text-right font-bold text-emerald-600 dark:text-emerald-400">
+                    {fmt(filteredRows.reduce((s, r) => s + r.creator_earnings, 0))}
+                  </td>
+                  <td className="py-3 px-3 text-right font-bold text-indigo-600 dark:text-indigo-400">
+                    {fmt(filteredRows.reduce((s, r) => s + r.platform_fee, 0))}
+                  </td>
+                  <td className="py-3 px-3 text-right font-bold text-rose-600 dark:text-rose-400">
+                    -{fmt(totals.totalChargebacks)}
+                  </td>
                 </tr>
               </tfoot>
             </table>
@@ -429,7 +513,9 @@ export function TransactionsTab({ purchases: propPurchases }: TransactionsTabPro
                   <AlertTriangle size={18} className="text-rose-600 dark:text-rose-400" />
                 </div>
                 <div>
-                  <h3 className="text-base font-bold text-slate-900 dark:text-white">Record Chargeback / Refund</h3>
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                    Record Chargeback / Refund
+                  </h3>
                   <p className="text-xs text-slate-500 dark:text-zinc-400">
                     @{selectedTx.creator_username || 'creator'} • {selectedTx.content_title || 'Post'}
                   </p>
@@ -496,7 +582,7 @@ export function TransactionsTab({ purchases: propPurchases }: TransactionsTabPro
 
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                  Reason (shown in creator's Chargeback tab)
+                  Reason (shown in creator's wallet)
                 </label>
                 <input
                   type="text"
@@ -537,3 +623,4 @@ export function TransactionsTab({ purchases: propPurchases }: TransactionsTabPro
     </div>
   );
 }
+
