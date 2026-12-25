@@ -1,3 +1,4 @@
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useStore } from '../lib/store';
 import { supabase } from '../lib/supabase';
 import {
@@ -5,47 +6,32 @@ import {
   Banknote,
   ShoppingBag,
   Loader2,
-  ExternalLink,
   RefreshCw,
   ShieldCheck,
+  ShieldAlert,
+  Clock,
+  CheckCircle2,
+  XCircle,
   X,
   Landmark,
+  CreditCard,
+  AlertTriangle,
+  ArrowUpRight,
+  Info,
 } from 'lucide-react';
-import { useState, useEffect, useCallback, useMemo, Component, type ErrorInfo, type ReactNode } from 'react';
-import { Elements, PayoutsSession, WithdrawElement } from '@whop/embedded-components-react-js';
-import { loadWhopElements } from '@whop/embedded-components-vanilla-js';
-
-class WithdrawErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
-  state = { error: null as Error | null };
-
-  static getDerivedStateFromError(error: Error) {
-    return { error };
-  }
-
-  componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error('[wallet] Whop withdraw widget crashed:', error, info.componentStack);
-  }
-
-  render() {
-    if (this.state.error) {
-      return (
-        <div className="rounded-xl border border-amber-200 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 p-4 text-sm text-amber-700 dark:text-amber-300">
-          The secure withdraw form could not be loaded. Use the secure Whop page below to manage your payout method — your balance is unaffected.
-        </div>
-      );
-    }
-    return this.props.children;
-  }
-}
+import type { Payout } from '../lib/types';
 
 type FilterPill = 'All' | 'Earning' | 'Withdrawal' | 'Chargeback';
 
 interface SaleRow {
   id: string;
   date: string;
-  title: string | null;
-  amount: number;
+  title: string;
+  gross_amount: number;
   creator_earnings: number;
+  is_cleared: boolean;
+  days_left: number;
+  hours_left: number;
 }
 
 interface ChargebackRow {
@@ -56,118 +42,78 @@ interface ChargebackRow {
   status: string;
 }
 
-interface WhopWalletState {
-  connected: boolean;
-  whop_company_id?: string;
-  available: number;
-  pending: number;
-  reserve: number;
-  total: number;
+const HOLD_DAYS = 7;
+const MIN_PAYOUT_USD = 30;
+
+function maskAccountNumber(num: string): string {
+  if (!num || num.length <= 4) return num;
+  return `••••${num.slice(-4)}`;
+}
+
+function getHoldStatus(isoDate: string): { is_cleared: boolean; days_left: number; hours_left: number } {
+  const saleTime = new Date(isoDate).getTime();
+  const clearTime = saleTime + HOLD_DAYS * 24 * 60 * 60 * 1000;
+  const remainingMs = clearTime - Date.now();
+  if (remainingMs <= 0) {
+    return { is_cleared: true, days_left: 0, hours_left: 0 };
+  }
+  const hours_left = Math.max(1, Math.ceil(remainingMs / (60 * 60 * 1000)));
+  const days_left = Math.ceil(remainingMs / (24 * 60 * 60 * 1000));
+  return { is_cleared: false, days_left, hours_left };
 }
 
 export function WalletPage() {
-  const { user, profile, payouts, addToast } = useStore();
+  const {
+    user,
+    profile,
+    profiles,
+    balances,
+    bankDetails,
+    payouts,
+    requestPayout,
+    refreshBalances,
+    refreshPayouts,
+    refreshBankDetails,
+    addToast,
+  } = useStore();
+
   const [filter, setFilter] = useState<FilterPill>('All');
   const [sales, setSales] = useState<SaleRow[]>([]);
   const [chargebacks, setChargebacks] = useState<ChargebackRow[]>([]);
-  const [lifetimeEarnings, setLifetimeEarnings] = useState(0);
-  const [totalChargebackDeducted, setTotalChargebackDeducted] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
 
-  const [whopWallet, setWhopWallet] = useState<WhopWalletState | null>(null);
-  const [loadingWhop, setLoadingWhop] = useState(true);
-  const [actionLoading, setActionLoading] = useState(false);
-
-  // Bottom Sheet Modal state
+  // Withdraw Modal State
   const [showWithdrawModal, setShowWithdrawModal] = useState(false);
-  const [fallbackLoading, setFallbackLoading] = useState(false);
-  const [whopToken, setWhopToken] = useState<string | null>(null);
-  const [tokenLoading, setTokenLoading] = useState(false);
-  const [sessionError, setSessionError] = useState<string | null>(null);
+  const [withdrawAmount, setWithdrawAmount] = useState('');
+  const [selectedMethod, setSelectedMethod] = useState<'bank' | 'upi'>('bank');
+  const [submittingPayout, setSubmittingPayout] = useState(false);
 
   const ownerId = user?.id || profile?.id || null;
 
-  const loadWhopWallet = useCallback(async () => {
-    if (!ownerId) return;
-    setLoadingWhop(true);
-    try {
-      const { data, error } = await supabase.functions.invoke('whop-wallet', {
-        body: { action: 'balance' },
-      });
-      if (error || data?.error) {
-        setWhopWallet({ connected: false, available: 0, pending: 0, reserve: 0, total: 0 });
-      } else {
-        setWhopWallet({
-          connected: Boolean(data?.connected),
-          whop_company_id: data?.whop_company_id,
-          available: Number(data?.available ?? 0),
-          pending: Number(data?.pending ?? 0),
-          reserve: Number(data?.reserve ?? 0),
-          total: Number(data?.total ?? 0),
-        });
-      }
-    } catch {
-      setWhopWallet({ connected: false, available: 0, pending: 0, reserve: 0, total: 0 });
-    } finally {
-      setLoadingWhop(false);
-    }
-  }, [ownerId]);
+  const savedUpi = useMemo(() => {
+    if (profile?.upi_id && profile.upi_id.trim()) return profile.upi_id.trim();
+    const found = profiles.find((p) => p.upi_id && p.upi_id.trim().length > 0);
+    return found?.upi_id?.trim() || '';
+  }, [profile?.upi_id, profiles]);
 
-  const fetchWhopToken = useCallback(async (): Promise<string> => {
-    const { data, error } = await supabase.functions.invoke('whop-wallet', {
-      body: { action: 'embed_token' },
-    });
-    if (error) {
-      throw new Error(error.message || 'Whop session request failed');
-    }
-    const token = typeof data?.token === 'string' ? data.token : '';
-    if (!token || token.length < 20) {
-      throw new Error(data?.error || 'Whop session token was missing or invalid');
-    }
-    return token;
-  }, []);
+  const hasBank = Boolean(bankDetails?.bank_account_number && bankDetails.bank_account_number.trim());
+  const hasUpi = Boolean(savedUpi && savedUpi.includes('@'));
+  const hasAnyMethod = hasBank || hasUpi;
 
-  const handleWithdrawClick = useCallback(async () => {
-    setSessionError(null);
-    setTokenLoading(true);
-    try {
-      const token = await fetchWhopToken();
-      if (!whopWallet?.whop_company_id) {
-        throw new Error('Whop company ID is not available yet. Refresh the balance and try again.');
-      }
-      setWhopToken(token);
-      setShowWithdrawModal(true);
-    } catch (err: unknown) {
-      console.error('[wallet] Whop embed session could not be created:', err);
-      setSessionError(
-        'We could not start the secure withdraw form right now. Please try again, or use the secure Whop page below to withdraw.'
-      );
-      setShowWithdrawModal(true);
-    } finally {
-      setTokenLoading(false);
-    }
-  }, [fetchWhopToken, whopWallet?.whop_company_id]);
+  const kycStatus = balances?.kyc_status || profile?.kyc_status || 'not_submitted';
+  const kycSkipped = Boolean(balances?.kyc_skipped || profile?.kyc_skipped);
+  const isKycCleared = kycStatus === 'approved' || kycSkipped;
 
-  const closeWithdrawModal = useCallback(() => {
-    setShowWithdrawModal(false);
-    setWhopToken(null);
-    setSessionError(null);
-    loadWhopWallet();
-  }, [loadWhopWallet]);
+  const available = Number(balances?.available_balance ?? 0);
+  const pending = Number(balances?.pending_balance ?? 0);
+  const processing = Number(balances?.total_pending_payouts ?? 0);
+  const totalPaidOut = Number(balances?.total_paid_out ?? 0);
+  const lifetime = Number(balances?.lifetime_balance ?? 0);
+  const totalChargebacks = Number(balances?.total_chargebacks ?? 0);
 
-  // Build the Whop elements promise ONLY after a valid session token exists
-  const elementsPromise = useMemo(() => {
-    if (!whopToken || !whopWallet?.whop_company_id) return null;
-    try {
-      return loadWhopElements({
-        getToken: async () => whopToken,
-      });
-    } catch (err) {
-      console.error('[wallet] loadWhopElements threw synchronously:', err);
-      return null;
-    }
-  }, [whopToken, whopWallet?.whop_company_id]);
+  const canWithdrawNow = isKycCleared && hasAnyMethod && available >= MIN_PAYOUT_USD;
 
-  const loadSales = useCallback(async () => {
+  const loadHistory = useCallback(async () => {
     if (!ownerId) return;
 
     const { data: ownedProfiles } = await supabase
@@ -182,15 +128,11 @@ export function WalletPage() {
     }
     const creatorIds = Array.from(creatorIdSet);
 
-    const [txRes, purchRes, cbRes] = await Promise.all([
-      supabase
-        .from('transactions')
-        .select('id, created_at, amount, raw_payload, content_id, creator_earnings, creator_id')
-        .in('creator_id', creatorIds)
-        .order('created_at', { ascending: false }),
+    const [purchRes, cbRes] = await Promise.all([
       supabase
         .from('purchases')
-        .select('id, created_at, amount_paid, net_to_creator, payment_id, status, content:content(id, title, creator_id)')
+        .select('id, created_at, amount_paid, net_to_creator, status, content:content(id, title, creator_id)')
+        .in('status', ['active', 'completed'])
         .order('created_at', { ascending: false }),
       supabase
         .from('chargebacks')
@@ -199,81 +141,39 @@ export function WalletPage() {
         .order('created_at', { ascending: false }),
     ]);
 
-    const merged: SaleRow[] = [];
-    const seen = new Set<string>();
-
+    const saleRows: SaleRow[] = [];
     for (const p of (purchRes.data || []) as Array<Record<string, unknown>>) {
       const content = p.content as Record<string, unknown> | undefined;
       const contentCreatorId = content?.creator_id as string | undefined;
       if (!contentCreatorId || !creatorIdSet.has(contentCreatorId)) continue;
-      if (p.status && p.status !== 'active' && p.status !== 'completed') continue;
 
-      const pid = String(p.id);
-      seen.add(pid);
-      if (p.payment_id) seen.add(String(p.payment_id));
-
-      const amount = Number(p.amount_paid || 0);
+      const gross = Number(p.amount_paid || 0);
       const storedNet = Number(p.net_to_creator);
       const creatorEarnings =
         Number.isFinite(storedNet) && storedNet > 0
           ? storedNet
-          : Math.round(amount * 0.7 * 100) / 100;
+          : Math.round(gross * 0.7 * 100) / 100;
 
-      merged.push({
-        id: pid,
-        date: String(p.created_at),
-        title: (content?.title as string) || null,
-        amount,
+      const dateStr = String(p.created_at);
+      const hold = getHoldStatus(dateStr);
+
+      saleRows.push({
+        id: String(p.id),
+        date: dateStr,
+        title: (content?.title as string) || 'Content Unlock',
+        gross_amount: gross,
         creator_earnings: creatorEarnings,
-      });
-    }
-
-    for (const t of (txRes.data || []) as Array<Record<string, unknown>>) {
-      const tid = String(t.id);
-      const raw = t.raw_payload as Record<string, unknown> | undefined;
-      const rawData = raw?.data as Record<string, unknown> | undefined;
-      const paymentId = rawData?.id ? String(rawData.id) : null;
-
-      if (seen.has(tid) || (paymentId && seen.has(paymentId))) continue;
-
-      let amount = Number(t.amount || 0);
-      let creatorEarnings = Number(t.creator_earnings || 0);
-      if (amount === 0 || creatorEarnings === 0) {
-        const netAmount = rawData ? Number(rawData.net_amount || 0) : 0;
-        const initialPrice = rawData ? Number(rawData.initial_price || 0) : 0;
-        if (netAmount > 0) amount = netAmount;
-        else if (initialPrice > 0) amount = initialPrice;
-        if (creatorEarnings === 0) creatorEarnings = Math.round(amount * 0.7 * 100) / 100;
-      }
-      if (amount <= 0) continue;
-
-      let title: string | null = null;
-      if (t.content_id) {
-        const { data: c } = await supabase.from('content').select('title').eq('id', t.content_id).maybeSingle();
-        title = ((c as Record<string, unknown> | null)?.title as string) || null;
-      }
-      if (!title) {
-        title = (rawData?.title as string) || null;
-      }
-
-      merged.push({
-        id: tid,
-        date: String(t.created_at),
-        title,
-        amount,
-        creator_earnings: creatorEarnings,
+        is_cleared: hold.is_cleared,
+        days_left: hold.days_left,
+        hours_left: hold.hours_left,
       });
     }
 
     const cbRows: ChargebackRow[] = [];
-    let cbDeducted = 0;
     if (!cbRes.error && cbRes.data) {
       for (const cb of cbRes.data as Array<Record<string, unknown>>) {
         const status = String(cb.status || 'deducted');
         const deducted = Number(cb.deducted_amount || 0);
-        if (status === 'deducted' || status === 'refunded') {
-          cbDeducted += deducted;
-        }
         cbRows.push({
           id: String(cb.id),
           date: String(cb.created_at),
@@ -284,262 +184,300 @@ export function WalletPage() {
       }
     }
 
-    merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-    const grossCreatorEarnings = merged.reduce((s, r) => s + r.creator_earnings, 0);
-
-    setSales(merged);
+    setSales(saleRows);
     setChargebacks(cbRows);
-    setTotalChargebackDeducted(Math.round(cbDeducted * 100) / 100);
-    setLifetimeEarnings(Math.round((grossCreatorEarnings - cbDeducted) * 100) / 100);
   }, [ownerId, profile?.id]);
 
+  const handleRefreshAll = useCallback(async () => {
+    setRefreshing(true);
+    await Promise.all([refreshBalances(), refreshPayouts(), refreshBankDetails(), loadHistory()]);
+    setRefreshing(false);
+  }, [refreshBalances, refreshPayouts, refreshBankDetails, loadHistory]);
+
   useEffect(() => {
-    loadWhopWallet();
-    loadSales();
-  }, [loadWhopWallet, loadSales]);
+    loadHistory();
+  }, [loadHistory]);
 
   useEffect(() => {
     if (!ownerId) return;
     const channel = supabase
-      .channel('wallet-overall-realtime')
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'transactions' }, () => {
-        loadSales();
-        loadWhopWallet();
+      .channel('wallet-live-updates')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'purchases' }, () => {
+        refreshBalances();
+        loadHistory();
       })
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'purchases' }, () => {
-        loadSales();
-        loadWhopWallet();
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'payouts' }, () => {
+        refreshBalances();
+        refreshPayouts();
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'chargebacks' }, () => {
-        loadSales();
-        loadWhopWallet();
+        refreshBalances();
+        loadHistory();
       })
       .subscribe();
+
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [ownerId, loadSales, loadWhopWallet]);
+  }, [ownerId, refreshBalances, refreshPayouts, loadHistory]);
 
-  const handleConnectWhop = async () => {
-    setActionLoading(true);
-    try {
-      const { data, error } = await supabase.functions.invoke('whop-connect');
-      if (error) throw new Error(error.message || 'Failed to connect Whop');
-      if (data?.error) throw new Error(data.error);
-      if (!data?.url) throw new Error('Onboarding link not received.');
-      window.location.href = data.url;
-    } catch (err: unknown) {
-      addToast(err instanceof Error ? err.message : 'Could not connect Whop.', 'error');
-      setActionLoading(false);
+  const openWithdrawModal = () => {
+    if (!isKycCleared) {
+      addToast('Please complete KYC verification first in the KYC & Payout Settings tab.', 'error');
+      return;
     }
+    if (!hasAnyMethod) {
+      addToast('Please add your Bank Account or UPI ID in KYC & Payout Settings first.', 'error');
+      return;
+    }
+    if (available < MIN_PAYOUT_USD) {
+      addToast(`Minimum withdrawal is $${MIN_PAYOUT_USD.toFixed(2)}. Available: $${available.toFixed(2)}`, 'error');
+      return;
+    }
+
+    const preferred = profile?.preferred_payout_method === 'upi' ? 'upi' : 'bank';
+    if (preferred === 'upi' && hasUpi) {
+      setSelectedMethod('upi');
+    } else if (hasBank) {
+      setSelectedMethod('bank');
+    } else {
+      setSelectedMethod('upi');
+    }
+
+    setWithdrawAmount(available.toFixed(2));
+    setShowWithdrawModal(true);
   };
 
-  const handleOpenWhopSecurePage = async () => {
-    setFallbackLoading(true);
-    try {
-      const { data, error } = await supabase.functions.invoke('whop-wallet', {
-        body: { action: 'withdraw' },
-      });
-      if (error) throw new Error(error.message || 'Failed to open payout portal');
-      if (data?.error) throw new Error(data.error);
-      if (!data?.url) throw new Error('Payout portal link not received.');
-      window.open(data.url, '_blank', 'noopener,noreferrer');
-    } catch (err: unknown) {
-      addToast(err instanceof Error ? err.message : 'Could not open Whop payouts.', 'error');
-    } finally {
-      setFallbackLoading(false);
+  const handleSubmitWithdraw = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = parseFloat(withdrawAmount);
+    if (!Number.isFinite(parsed) || parsed < MIN_PAYOUT_USD) {
+      addToast(`Minimum withdrawal amount is $${MIN_PAYOUT_USD.toFixed(2)}.`, 'error');
+      return;
     }
-  };
+    if (parsed > available) {
+      addToast(`Amount exceeds available balance ($${available.toFixed(2)}).`, 'error');
+      return;
+    }
+    if (selectedMethod === 'bank' && !hasBank) {
+      addToast('Please save your bank details first.', 'error');
+      return;
+    }
+    if (selectedMethod === 'upi' && !hasUpi) {
+      addToast('Please save a valid UPI ID first.', 'error');
+      return;
+    }
 
-  const available = whopWallet?.available ?? 0;
-  const pending = whopWallet?.pending ?? 0;
-  const reserve = whopWallet?.reserve ?? 0;
-  const reserveAndPending = reserve + pending;
-  const total = whopWallet?.total ?? 0;
-  const availablePct = total > 0 ? Math.min(100, Math.round((available / total) * 100)) : 0;
+    setSubmittingPayout(true);
+    const { error } = await requestPayout(parsed, selectedMethod);
+    setSubmittingPayout(false);
+
+    if (error) {
+      addToast(error, 'error');
+      return;
+    }
+
+    setShowWithdrawModal(false);
+    setWithdrawAmount('');
+    await loadHistory();
+  };
 
   const filters: FilterPill[] = ['All', 'Earning', 'Withdrawal', 'Chargeback'];
 
-  const transactions = [
-    ...sales.map((s) => ({
-      id: `sale-${s.id}`,
-      type: 'Earning' as const,
-      amount: s.creator_earnings,
-      status: 'success' as const,
-      date: s.date,
-      title: s.title,
-    })),
-    ...payouts.map((p) => ({
-      id: `payout-${p.id}`,
-      type: 'Withdrawal' as const,
-      amount: Number(p.amount_usd),
-      status: p.status,
-      date: p.requested_at,
-      title: null as string | null,
-    })),
-    ...chargebacks.map((cb) => ({
-      id: `cb-${cb.id}`,
-      type: 'Chargeback' as const,
-      amount: cb.deducted,
-      status: cb.status,
-      date: cb.date,
-      title: cb.title,
-    })),
-  ].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+  const timeline = useMemo(() => {
+    const items = [
+      ...sales.map((s) => ({
+        id: `sale-${s.id}`,
+        type: 'Earning' as const,
+        amount: s.creator_earnings,
+        gross: s.gross_amount,
+        date: s.date,
+        title: s.title,
+        status: s.is_cleared ? 'available' : 'hold',
+        holdLabel: s.is_cleared
+          ? 'Available'
+          : s.hours_left < 24
+          ? `Clears in ${s.hours_left}h`
+          : `Clears in ${s.days_left}d`,
+        payout: null as Payout | null,
+      })),
+      ...payouts.map((p) => ({
+        id: `payout-${p.id}`,
+        type: 'Withdrawal' as const,
+        amount: Number(p.amount_usd || 0),
+        gross: Number(p.amount_usd || 0),
+        date: p.requested_at,
+        title:
+          p.payout_method === 'upi'
+            ? `UPI Payout (${p.payout_details?.upi_id || 'UPI'})`
+            : `Bank Payout (${p.payout_details?.bank_name || 'Bank'} ${maskAccountNumber(
+                p.payout_details?.bank_account_number || ''
+              )})`,
+        status: p.status,
+        holdLabel: '',
+        payout: p,
+      })),
+      ...chargebacks.map((cb) => ({
+        id: `cb-${cb.id}`,
+        type: 'Chargeback' as const,
+        amount: cb.deducted,
+        gross: cb.deducted,
+        date: cb.date,
+        title: cb.title,
+        status: cb.status,
+        holdLabel: '',
+        payout: null as Payout | null,
+      })),
+    ];
 
-  const filtered = filter === 'All' ? transactions : transactions.filter((t) => t.type === filter);
+    items.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    return items;
+  }, [sales, payouts, chargebacks]);
+
+  const filtered = filter === 'All' ? timeline : timeline.filter((t) => t.type === filter);
 
   return (
     <div className="space-y-6 max-w-3xl">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white uppercase">
-          Wallet
-        </h1>
-        <p className="text-sm text-slate-500 dark:text-zinc-400 mt-1">
-          Manage your earnings, withdrawals, and transaction history.
-        </p>
+      {/* Header */}
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white uppercase">
+            Wallet
+          </h1>
+          <p className="text-sm text-slate-500 dark:text-zinc-400 mt-1">
+            Track your 70% creator earnings, 7-day hold status, and payouts.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={handleRefreshAll}
+          disabled={refreshing}
+          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium text-slate-600 dark:text-zinc-300 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors"
+        >
+          <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />
+          Refresh
+        </button>
       </div>
 
-      {/* Whop Live Balance Card */}
+      {/* Main Balance & Withdraw Card */}
       <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-6 shadow-sm space-y-5">
-        <div className="flex items-start justify-between gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex items-start gap-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-500/10 flex items-center justify-center shrink-0">
-              <WalletIcon size={20} className="text-emerald-600 dark:text-emerald-400" />
+            <div className="w-11 h-11 rounded-xl bg-emerald-500/10 flex items-center justify-center shrink-0">
+              <WalletIcon size={22} className="text-emerald-600 dark:text-emerald-400" />
             </div>
             <div>
-              <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-                Whop balance
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-                Live from your connected Whop account — this is the money you can withdraw.
+              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
+                Available to Withdraw
+              </p>
+              <p className="text-4xl font-bold tracking-tight text-slate-900 dark:text-white mt-0.5">
+                ${available.toFixed(2)}
               </p>
             </div>
           </div>
 
           <button
             type="button"
-            onClick={loadWhopWallet}
-            disabled={loadingWhop}
-            className="p-2 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors shrink-0"
-            title="Refresh balance"
+            onClick={openWithdrawModal}
+            className={`px-5 py-2.5 rounded-full font-semibold text-sm transition-colors inline-flex items-center gap-2 shadow-sm ${
+              canWithdrawNow
+                ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                : 'bg-slate-100 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400 hover:bg-slate-200 dark:hover:bg-zinc-700'
+            }`}
           >
-            <RefreshCw size={15} className={loadingWhop ? 'animate-spin' : ''} />
+            <Banknote size={16} />
+            Request Payout
           </button>
         </div>
 
-        {loadingWhop ? (
-          <div className="flex items-center gap-2 py-6 text-sm text-slate-500 dark:text-zinc-400">
-            <Loader2 size={16} className="animate-spin" />
-            Loading live Whop balance...
+        {/* 3 Secondary Balance Metrics */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+          <div className="rounded-xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-200/70 dark:border-zinc-700/60 p-3.5">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-amber-600 dark:text-amber-400">
+              <Clock size={13} />
+              Pending (7-Day Hold)
+            </div>
+            <p className="text-xl font-bold text-slate-900 dark:text-white mt-1">
+              ${pending.toFixed(2)}
+            </p>
+            <p className="text-[11px] text-slate-400 dark:text-zinc-500 mt-0.5">
+              Unlocks 7 days after sale
+            </p>
           </div>
-        ) : whopWallet?.connected ? (
-          <>
-            <div>
-              <button
-                type="button"
-                onClick={handleWithdrawClick}
-                disabled={tokenLoading}
-                className="px-5 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm transition-colors inline-flex items-center gap-2 shadow-sm disabled:opacity-60"
-              >
-                {tokenLoading ? (
-                  <>
-                    <Loader2 size={16} className="animate-spin" />
-                    Preparing...
-                  </>
-                ) : (
-                  <>
-                    <Banknote size={16} />
-                    Withdraw
-                  </>
-                )}
-              </button>
+
+          <div className="rounded-xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-200/70 dark:border-zinc-700/60 p-3.5">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-indigo-600 dark:text-indigo-400">
+              <ArrowUpRight size={13} />
+              Processing Payouts
             </div>
-
-            <div>
-              <p className="text-xs font-medium text-slate-500 dark:text-zinc-400">
-                Total balance
-              </p>
-              <p className="text-4xl font-bold tracking-tight text-slate-900 dark:text-white mt-1">
-                ${total.toFixed(2)}
-              </p>
-            </div>
-
-            {/* Available vs Reserve progress bar */}
-            <div className="space-y-3 pt-1">
-              <div className="w-full h-3 rounded-full bg-slate-200 dark:bg-zinc-800 overflow-hidden flex">
-                <div
-                  className="h-full bg-emerald-500 transition-all duration-500"
-                  style={{ width: `${availablePct}%` }}
-                />
-              </div>
-
-              <div className="space-y-2 text-sm">
-                <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-2 text-slate-700 dark:text-zinc-300 font-medium">
-                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
-                    Available
-                  </span>
-                  <span className="font-semibold text-slate-900 dark:text-white">
-                    ${available.toFixed(2)}
-                  </span>
-                </div>
-
-                <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-2 text-slate-500 dark:text-zinc-400 font-medium">
-                    <span className="w-2.5 h-2.5 rounded-full bg-slate-300 dark:bg-zinc-600" />
-                    Reserve / Pending
-                  </span>
-                  <span className="font-semibold text-slate-700 dark:text-zinc-300">
-                    ${reserveAndPending.toFixed(2)}
-                  </span>
-                </div>
-              </div>
-            </div>
-          </>
-        ) : (
-          <div className="space-y-4 pt-1">
-            <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-800/40 p-4 flex items-start gap-3">
-              <ShieldCheck size={20} className="text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-              <p className="text-sm text-slate-600 dark:text-zinc-300">
-                Connect your Whop payout account to receive automatic 70% splits from every sale and withdraw anytime directly to your bank.
-              </p>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleConnectWhop}
-              disabled={actionLoading}
-              className="px-6 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm transition-colors disabled:opacity-50 inline-flex items-center gap-2 shadow-sm"
-            >
-              {actionLoading ? (
-                <>
-                  <Loader2 size={16} className="animate-spin" />
-                  Connecting...
-                </>
-              ) : (
-                <>
-                  <ExternalLink size={16} />
-                  Connect with Whop
-                </>
-              )}
-            </button>
+            <p className="text-xl font-bold text-slate-900 dark:text-white mt-1">
+              ${processing.toFixed(2)}
+            </p>
+            <p className="text-[11px] text-slate-400 dark:text-zinc-500 mt-0.5">
+              Awaiting transfer
+            </p>
           </div>
-        )}
+
+          <div className="rounded-xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-200/70 dark:border-zinc-700/60 p-3.5">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+              <CheckCircle2 size={13} />
+              Total Paid Out
+            </div>
+            <p className="text-xl font-bold text-slate-900 dark:text-white mt-1">
+              ${totalPaidOut.toFixed(2)}
+            </p>
+            <p className="text-[11px] text-slate-400 dark:text-zinc-500 mt-0.5">
+              Completed transfers
+            </p>
+          </div>
+        </div>
+
+        {/* Payout Eligibility Status Strip */}
+        <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-800/40 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2">
+            {isKycCleared ? (
+              <ShieldCheck size={15} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+            ) : (
+              <ShieldAlert size={15} className="text-amber-500 shrink-0" />
+            )}
+            <span className="text-slate-600 dark:text-zinc-300">
+              {!isKycCleared
+                ? kycStatus === 'pending'
+                  ? 'KYC verification is in review — withdrawals unlock once approved.'
+                  : 'Complete KYC verification in the KYC & Payout Settings tab to withdraw.'
+                : !hasAnyMethod
+                ? 'Add your Bank Account or UPI ID in KYC & Payout Settings to withdraw.'
+                : available < MIN_PAYOUT_USD
+                ? `Minimum withdrawal is $${MIN_PAYOUT_USD.toFixed(2)}. You need $${(
+                    MIN_PAYOUT_USD - available
+                  ).toFixed(2)} more in Available Balance.`
+                : `Ready to withdraw via ${
+                    profile?.preferred_payout_method === 'upi' && hasUpi
+                      ? `UPI (${savedUpi})`
+                      : hasBank
+                      ? `${bankDetails?.bank_name} (${maskAccountNumber(bankDetails?.bank_account_number || '')})`
+                      : `UPI (${savedUpi})`
+                  }.`}
+            </span>
+          </div>
+          <span className="text-[11px] font-medium text-slate-400 dark:text-zinc-500 shrink-0">
+            Min $30 • 7-day hold
+          </span>
+        </div>
       </div>
 
       {/* Lifetime Earnings Summary */}
       <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-5 shadow-sm flex items-center justify-between gap-4">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
-            Lifetime Earnings (70%)
+            Lifetime Net Earnings (70% Share)
           </p>
           <p className="text-2xl font-bold text-slate-900 dark:text-white mt-1">
-            {lifetimeEarnings < 0 ? '-' : ''}${Math.abs(lifetimeEarnings).toFixed(2)}
+            {lifetime < 0 ? '-' : ''}${Math.abs(lifetime).toFixed(2)}
           </p>
-          {totalChargebackDeducted > 0 && (
+          {totalChargebacks > 0 && (
             <p className="text-xs text-rose-500 dark:text-rose-400 mt-1">
-              Includes -${totalChargebackDeducted.toFixed(2)} in chargebacks / refunds
+              Includes -${totalChargebacks.toFixed(2)} in chargebacks / refunds
             </p>
           )}
         </div>
@@ -548,28 +486,48 @@ export function WalletPage() {
         </span>
       </div>
 
-      {/* Sales & Transactions History */}
+      {/* Activity & Payout History */}
       <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-5 shadow-sm">
         <h3 className="text-base font-semibold text-slate-900 dark:text-white mb-4">
-          Sales History
+          Earnings & Payout History
         </h3>
 
         <div className="flex flex-wrap gap-2 mb-4">
           {filters.map((f) => (
             <button
               key={f}
+              type="button"
               onClick={() => setFilter(f)}
               className={`px-3.5 py-1.5 rounded-full text-xs font-medium transition-all flex items-center gap-1.5 ${
                 filter === f
                   ? f === 'Chargeback'
                     ? 'bg-rose-600 text-white'
+                    : f === 'Withdrawal'
+                    ? 'bg-indigo-600 text-white'
                     : 'bg-emerald-600 text-white'
                   : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700'
               }`}
             >
               {f}
+              {f === 'Withdrawal' && payouts.length > 0 && (
+                <span
+                  className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+                    filter === f
+                      ? 'bg-white/20 text-white'
+                      : 'bg-indigo-100 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-400'
+                  }`}
+                >
+                  {payouts.length}
+                </span>
+              )}
               {f === 'Chargeback' && chargebacks.length > 0 && (
-                <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${filter === f ? 'bg-white/20 text-white' : 'bg-rose-100 text-rose-600 dark:bg-rose-500/20 dark:text-rose-400'}`}>
+                <span
+                  className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+                    filter === f
+                      ? 'bg-white/20 text-white'
+                      : 'bg-rose-100 text-rose-600 dark:bg-rose-500/20 dark:text-rose-400'
+                  }`}
+                >
                   {chargebacks.length}
                 </span>
               )}
@@ -583,166 +541,306 @@ export function WalletPage() {
             <p className="text-sm text-slate-400 dark:text-zinc-500">
               {filter === 'Chargeback'
                 ? 'No chargebacks or refunds on your account.'
+                : filter === 'Withdrawal'
+                ? 'No payout requests yet.'
                 : 'No sales yet. Your earnings will appear here in real time.'}
             </p>
           </div>
         ) : (
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             {filtered.map((t) => (
               <div
                 key={t.id}
-                className={`flex items-center justify-between rounded-xl border px-4 py-3 transition-colors ${
+                className={`rounded-xl border px-4 py-3 transition-colors ${
                   t.type === 'Chargeback'
                     ? 'border-rose-200/80 dark:border-rose-500/25 bg-rose-50/40 dark:bg-rose-950/15'
                     : 'border-slate-100 dark:border-zinc-800 hover:bg-slate-50 dark:hover:bg-zinc-800/50'
                 }`}
               >
-                <div className="flex items-center gap-3 min-w-0">
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-xs font-medium shrink-0 ${
-                      t.type === 'Withdrawal'
-                        ? 'bg-orange-100 text-orange-600 dark:bg-orange-500/10 dark:text-orange-400'
-                        : t.type === 'Chargeback'
-                        ? 'bg-rose-100 text-rose-600 dark:bg-rose-500/20 dark:text-rose-400'
-                        : 'bg-emerald-100 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400'
-                    }`}
-                  >
-                    {t.type === 'Chargeback' && t.status === 'refunded' ? 'Refund' : t.type}
-                  </span>
-                  <div className="min-w-0">
-                    <p className="text-sm text-slate-700 dark:text-zinc-300 truncate">
-                      {t.title || 'Sale'}
-                    </p>
-                    <p className="text-xs text-slate-400 dark:text-zinc-500">
-                      {new Date(t.date).toLocaleDateString()}
-                    </p>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-xs font-medium shrink-0 ${
+                        t.type === 'Withdrawal'
+                          ? 'bg-indigo-100 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400'
+                          : t.type === 'Chargeback'
+                          ? 'bg-rose-100 text-rose-600 dark:bg-rose-500/20 dark:text-rose-400'
+                          : 'bg-emerald-100 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400'
+                      }`}
+                    >
+                      {t.type === 'Chargeback' && t.status === 'refunded' ? 'Refund' : t.type}
+                    </span>
+
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-slate-800 dark:text-zinc-200 truncate">
+                        {t.title}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2 mt-0.5 text-xs text-slate-400 dark:text-zinc-500">
+                        <span>{new Date(t.date).toLocaleDateString()}</span>
+
+                        {t.type === 'Earning' && (
+                          <span
+                            className={`px-1.5 py-0.2 rounded-md text-[11px] font-medium ${
+                              t.status === 'available'
+                                ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400'
+                                : 'bg-amber-50 text-amber-600 dark:bg-amber-500/10 dark:text-amber-400'
+                            }`}
+                          >
+                            {t.holdLabel}
+                          </span>
+                        )}
+
+                        {t.type === 'Withdrawal' && (
+                          <PayoutStatusBadge status={t.status} />
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="text-right shrink-0">
+                    <span
+                      className={`text-sm font-semibold ${
+                        t.type === 'Chargeback'
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : t.type === 'Withdrawal'
+                          ? t.status === 'rejected'
+                            ? 'text-slate-400 line-through'
+                            : 'text-slate-800 dark:text-zinc-200'
+                          : 'text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    >
+                      {t.type === 'Earning' ? '+' : '-'}${t.amount.toFixed(2)}
+                    </span>
+                    {t.type === 'Earning' && (
+                      <p className="text-[11px] text-slate-400 dark:text-zinc-500">
+                        of ${t.gross.toFixed(2)}
+                      </p>
+                    )}
                   </div>
                 </div>
-                <div className="flex items-center gap-3 shrink-0">
-                  <span
-                    className={`text-sm font-semibold ${
-                      t.type === 'Chargeback'
-                        ? 'text-rose-600 dark:text-rose-400'
-                        : t.type === 'Withdrawal'
-                        ? 'text-slate-700 dark:text-zinc-300'
-                        : 'text-emerald-600 dark:text-emerald-400'
-                    }`}
-                  >
-                    {t.type === 'Earning' ? '+' : '-'}${t.amount.toFixed(2)}
-                  </span>
-                </div>
+
+                {/* Extra payout details (UTR / Rejection Reason) */}
+                {t.type === 'Withdrawal' && t.payout && (
+                  <>
+                    {t.payout.status === 'paid' && t.payout.reference_id && (
+                      <div className="mt-2 pt-2 border-t border-slate-100 dark:border-zinc-800/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="text-emerald-600 dark:text-emerald-400 font-medium flex items-center gap-1">
+                          <CheckCircle2 size={12} /> Paid on{' '}
+                          {t.payout.processed_at
+                            ? new Date(t.payout.processed_at).toLocaleDateString()
+                            : '—'}
+                        </span>
+                        <span className="font-mono text-slate-500 dark:text-zinc-400">
+                          Ref: {t.payout.reference_id}
+                        </span>
+                      </div>
+                    )}
+                    {t.payout.status === 'rejected' && (
+                      <div className="mt-2 pt-2 border-t border-rose-100 dark:border-rose-500/20 flex items-start gap-1.5 text-xs text-rose-600 dark:text-rose-400">
+                        <XCircle size={13} className="shrink-0 mt-0.5" />
+                        <span>
+                          Rejected: {t.payout.rejection_reason || 'Details could not be verified'}. Amount returned to your Available Balance.
+                        </span>
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
             ))}
           </div>
         )}
       </div>
 
-      {/* Embedded Whop Withdraw Bottom Sheet Modal */}
+      {/* Request Payout Modal */}
       {showWithdrawModal && (
         <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs p-0 sm:p-4"
-          onClick={closeWithdrawModal}
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4"
+          onClick={() => !submittingPayout && setShowWithdrawModal(false)}
         >
           <div
-            className="w-full sm:max-w-md max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-5 shadow-2xl space-y-4"
+            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-6 shadow-2xl space-y-5"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Drag handle for mobile */}
-            <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-zinc-700 mx-auto sm:hidden" />
-
-            {/* Modal Header */}
             <div className="flex items-start justify-between gap-3">
-              <div className="flex items-start gap-3">
-                <div className="w-9 h-9 rounded-xl bg-emerald-500/10 flex items-center justify-center shrink-0">
-                  <Landmark size={18} className="text-emerald-600 dark:text-emerald-400" />
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-emerald-500/10 flex items-center justify-center shrink-0">
+                  <Banknote size={20} className="text-emerald-600 dark:text-emerald-400" />
                 </div>
                 <div>
-                  <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                    Withdraw via Whop
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                    Request Payout
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-zinc-400">
-                    Your money goes to a payout method saved with Whop.
+                    Available balance: <span className="font-semibold text-emerald-600 dark:text-emerald-400">${available.toFixed(2)}</span>
                   </p>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={closeWithdrawModal}
+                onClick={() => !submittingPayout && setShowWithdrawModal(false)}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800"
               >
                 <X size={18} />
               </button>
             </div>
 
-            {/* Available / Pending / Reserve strip */}
-            <div className="grid grid-cols-3 gap-2 rounded-2xl bg-slate-50 dark:bg-zinc-800/60 p-3 text-left">
+            <form onSubmit={handleSubmitWithdraw} className="space-y-4">
+              {/* Amount Input */}
               <div>
-                <p className="text-[11px] text-slate-500 dark:text-zinc-400">Available</p>
-                <p className="text-sm font-bold text-emerald-600 dark:text-emerald-400">
-                  ${available.toFixed(2)}
-                </p>
-              </div>
-              <div>
-                <p className="text-[11px] text-slate-500 dark:text-zinc-400">Pending</p>
-                <p className="text-sm font-bold text-slate-900 dark:text-white">
-                  ${pending.toFixed(2)}
-                </p>
-              </div>
-              <div>
-                <p className="text-[11px] text-slate-500 dark:text-zinc-400">Reserve</p>
-                <p className="text-sm font-bold text-slate-900 dark:text-white">
-                  ${reserve.toFixed(2)}
-                </p>
-              </div>
-            </div>
-
-            <p className="text-[11px] text-slate-500 dark:text-zinc-400 leading-relaxed">
-              Pending moves to Available as Whop settles your sales. The reserve covers refunds and chargebacks and is released on a schedule.
-            </p>
-
-            {/* Session error fallback message */}
-            {sessionError && (
-              <div className="rounded-xl border border-amber-200 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 p-4 text-sm text-amber-700 dark:text-amber-300">
-                {sessionError}
-              </div>
-            )}
-
-            {/* Whop Embedded Withdraw Widget */}
-            <div className="min-h-[320px] rounded-2xl overflow-hidden">
-              {sessionError ? null : elementsPromise && whopToken && whopWallet?.whop_company_id ? (
-                <WithdrawErrorBoundary>
-                  <Elements elements={elementsPromise}>
-                    <PayoutsSession companyId={whopWallet.whop_company_id} token={whopToken}>
-                      <WithdrawElement />
-                    </PayoutsSession>
-                  </Elements>
-                </WithdrawErrorBoundary>
-              ) : (
-                <div className="flex items-center justify-center py-16 text-sm text-slate-500">
-                  <Loader2 size={18} className="animate-spin mr-2" />
-                  Loading withdraw form...
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-xs font-medium text-slate-600 dark:text-zinc-400">
+                    Amount (USD)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setWithdrawAmount(available.toFixed(2))}
+                    className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+                  >
+                    Max (${available.toFixed(2)})
+                  </button>
                 </div>
-              )}
-            </div>
+                <div className="relative">
+                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 font-semibold">
+                    $
+                  </span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={MIN_PAYOUT_USD}
+                    max={available}
+                    value={withdrawAmount}
+                    onChange={(e) => setWithdrawAmount(e.target.value)}
+                    placeholder="30.00"
+                    required
+                    className="w-full rounded-xl bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 pl-8 pr-4 py-3 text-base font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                  />
+                </div>
+                <p className="text-[11px] text-slate-400 dark:text-zinc-500 mt-1">
+                  Minimum payout amount: $30.00 USD
+                </p>
+              </div>
 
-            {/* Fallback link at bottom */}
-            <div className="pt-2 border-t border-slate-100 dark:border-zinc-800">
-              <p className="text-xs text-slate-500 dark:text-zinc-400">
-                Payout details form too small to fill in?
-              </p>
-              <button
-                type="button"
-                onClick={handleOpenWhopSecurePage}
-                disabled={fallbackLoading}
-                className="mt-1 inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white hover:underline disabled:opacity-50"
-              >
-                {fallbackLoading ? 'Opening...' : "Add a payout method on Whop's secure page"}
-                <ExternalLink size={12} />
-              </button>
-            </div>
+              {/* Method Selector */}
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1.5">
+                  Receive Via
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={!hasBank}
+                    onClick={() => setSelectedMethod('bank')}
+                    className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs font-semibold border transition-all disabled:opacity-40 ${
+                      selectedMethod === 'bank'
+                        ? 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 border-indigo-500/40'
+                        : 'bg-slate-50 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 border-slate-200 dark:border-zinc-700'
+                    }`}
+                  >
+                    <Landmark size={15} />
+                    Bank Transfer
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!hasUpi}
+                    onClick={() => setSelectedMethod('upi')}
+                    className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs font-semibold border transition-all disabled:opacity-40 ${
+                      selectedMethod === 'upi'
+                        ? 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 border-indigo-500/40'
+                        : 'bg-slate-50 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 border-slate-200 dark:border-zinc-700'
+                    }`}
+                  >
+                    <CreditCard size={15} />
+                    UPI ID
+                  </button>
+                </div>
+              </div>
+
+              {/* Saved Destination Preview */}
+              <div className="rounded-xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-200 dark:border-zinc-700/80 p-3.5 text-xs space-y-1">
+                {selectedMethod === 'bank' && bankDetails ? (
+                  <>
+                    <p className="font-semibold text-slate-900 dark:text-white">
+                      {bankDetails.bank_name}
+                    </p>
+                    <p className="text-slate-600 dark:text-zinc-300">
+                      {bankDetails.account_holder_name}
+                    </p>
+                    <p className="font-mono text-slate-500 dark:text-zinc-400">
+                      A/C: {maskAccountNumber(bankDetails.bank_account_number)} • {bankDetails.ifsc_code}
+                    </p>
+                  </>
+                ) : selectedMethod === 'upi' && savedUpi ? (
+                  <>
+                    <p className="font-semibold text-slate-900 dark:text-white">UPI Transfer</p>
+                    <p className="font-mono text-slate-600 dark:text-zinc-300">{savedUpi}</p>
+                  </>
+                ) : (
+                  <p className="text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
+                    <AlertTriangle size={14} /> No details saved for this method.
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-start gap-2 text-[11px] text-slate-400 dark:text-zinc-500">
+                <Info size={13} className="shrink-0 mt-0.5" />
+                <span>
+                  Once submitted, the requested amount moves to Processing while our team completes the transfer (1–3 business days).
+                </span>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={submittingPayout}
+                  onClick={() => setShowWithdrawModal(false)}
+                  className="px-4 py-2.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingPayout}
+                  className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  {submittingPayout ? (
+                    <>
+                      <Loader2 size={14} className="animate-spin" />
+                      Submitting...
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 size={14} />
+                      Confirm Payout
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
     </div>
+  );
+}
+
+function PayoutStatusBadge({ status }: { status: string }) {
+  if (status === 'paid') {
+    return (
+      <span className="px-1.5 py-0.2 rounded-md text-[11px] font-medium bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400">
+        Paid
+      </span>
+    );
+  }
+  if (status === 'rejected') {
+    return (
+      <span className="px-1.5 py-0.2 rounded-md text-[11px] font-medium bg-rose-50 text-rose-600 dark:bg-rose-500/10 dark:text-rose-400">
+        Rejected
+      </span>
+    );
+  }
+  return (
+    <span className="px-1.5 py-0.2 rounded-md text-[11px] font-medium bg-amber-50 text-amber-600 dark:bg-amber-500/10 dark:text-amber-400 capitalize">
+      {status}
+    </span>
   );
 }
