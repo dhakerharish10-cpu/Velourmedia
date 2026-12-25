@@ -5,7 +5,7 @@ import { Navbar } from '../components/Navbar';
 import { AuthModal } from '../components/AuthModal';
 import { BuyerChatWidget } from '../components/BuyerChatWidget';
 import { VerifiedBadge } from '../components/verifiedbadge/VerifiedBadge';
-import type { Content, ContentMedia } from '../lib/types';
+import type { Content, ContentMedia, Profile } from '../lib/types';
 import {
   ArrowLeft,
   Lock,
@@ -36,6 +36,8 @@ interface ContentViewProps {
 export function ContentView({ contentId, onNavigate }: ContentViewProps) {
   const { user, isUnlocked, refreshPurchases, addToast } = useStore();
   const [content, setContent] = useState<Content | null>(null);
+  const [creator, setCreator] = useState<Profile | null>(null);
+  const [isTrendingCreator, setIsTrendingCreator] = useState(false);
   const [mediaItems, setMediaItems] = useState<ContentMedia[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -49,6 +51,8 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
 
   useEffect(() => {
     setUnlockedMedia(null);
+    setCreator(null);
+    setIsTrendingCreator(false);
     setMediaItems([]);
     setActiveIndex(0);
     setJustPurchased(false);
@@ -103,12 +107,45 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
         }
       });
 
-      if (contentData.media_count > 1) {
-        const extraMedia = await fetchMedia(contentId);
-        if (active) setMediaItems(extraMedia);
+      const tasks: Promise<void>[] = [];
+
+      if (contentData.creator_id) {
+        tasks.push(
+          (async () => {
+            const [{ data: isTrending, error: trendingErr }, { data: profileData }] = await Promise.all([
+              supabase.rpc('is_trending_creator', { p_creator_id: contentData.creator_id }),
+              supabase
+                .from('public_profiles')
+                .select('*')
+                .eq('id', contentData.creator_id)
+                .maybeSingle(),
+            ]);
+
+            if (!active) return;
+            if (trendingErr) {
+              console.error('is_trending_creator check failed:', trendingErr.message);
+            }
+            const trending = trendingErr ? true : Boolean(isTrending);
+            setIsTrendingCreator(trending);
+            setCreator(trending ? null : ((profileData as unknown as Profile) ?? null));
+          })()
+        );
       }
 
-      setLoading(false);
+      if (contentData.media_count > 1) {
+        tasks.push(
+          (async () => {
+            const extraMedia = await fetchMedia(contentId);
+            if (active) setMediaItems(extraMedia);
+          })()
+        );
+      }
+
+      if (tasks.length > 0) {
+        await Promise.all(tasks);
+      }
+
+      if (active) setLoading(false);
     })();
 
     return () => {
@@ -284,6 +321,14 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
   const thumbBlurPx = blurPx * 0.4;
   const thumbBlurStyle = { filter: `blur(${thumbBlurPx}px)` };
 
+  const showBrandAttribution = isTrendingCreator || !creator;
+  const creatorDisplayName = creator?.display_name || creator?.username || '';
+  const openCreatorProfile = () => {
+    if (!showBrandAttribution && creator?.username) {
+      onNavigate(`c/${encodeURIComponent(creator.username)}`);
+    }
+  };
+
   return (
     <div className="min-h-screen flex flex-col bg-[#0B0B0F]">
       <Navbar onNavigate={onNavigate} />
@@ -439,10 +484,21 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
                 )}
               </div>
               <h1 className="text-xl font-bold text-white">{content.title}</h1>
-              <div className="inline-flex items-center gap-1.5 text-sm text-indigo-400 mt-1">
-                <span>Sold by Velour Media LLC</span>
-                <VerifiedBadge size={14} />
-              </div>
+              {showBrandAttribution ? (
+                <div className="inline-flex items-center gap-1.5 text-sm text-indigo-400 mt-1">
+                  <span>VELOURMEDIA</span>
+                  <VerifiedBadge size={14} />
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={openCreatorProfile}
+                  className="inline-flex items-center gap-1.5 text-sm text-indigo-400 hover:text-indigo-300 transition-colors mt-1"
+                >
+                  <span>{creatorDisplayName}</span>
+                  <VerifiedBadge size={14} />
+                </button>
+              )}
               {content.description && (
                 <p className="text-sm text-zinc-300 mt-3 leading-relaxed">{content.description}</p>
               )}
@@ -603,19 +659,58 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
             </div>
 
             <div className="rounded-2xl bg-[#131318] border border-zinc-800/60 p-5 shadow-xl shadow-black/20">
-              <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-full bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center overflow-hidden ring-2 ring-zinc-800 shrink-0">
-                  <img src="/logo.svg" alt="Velour Media LLC" className="w-7 h-7 object-contain" />
-                </div>
-
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <p className="text-sm font-bold text-white truncate">Velour Media LLC</p>
-                    <VerifiedBadge size={16} />
+              {showBrandAttribution ? (
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-full bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center overflow-hidden ring-2 ring-zinc-800 shrink-0">
+                    <img src="/logo.svg" alt="VELOURMEDIA" className="w-7 h-7 object-contain" />
                   </div>
-                  <p className="text-xs text-zinc-500">Original In-House SFW Digital Store</p>
+
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <p className="text-sm font-bold text-white truncate">VELOURMEDIA</p>
+                      <VerifiedBadge size={16} />
+                    </div>
+                    <p className="text-xs text-zinc-500">Original In-House SFW Digital Store</p>
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={openCreatorProfile}
+                  className="w-full flex items-center gap-3 text-left group rounded-xl -m-1.5 p-1.5 hover:bg-white/[0.04] transition-colors"
+                >
+                  <div className="w-11 h-11 rounded-full bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center overflow-hidden ring-2 ring-zinc-800 shrink-0">
+                    {creator?.avatar_url ? (
+                      <img
+                        src={creator.avatar_url}
+                        alt={creatorDisplayName}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <span className="text-base font-bold text-white uppercase">
+                        {creatorDisplayName[0] || 'V'}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <p className="text-sm font-bold text-white truncate group-hover:text-indigo-300 transition-colors">
+                        {creatorDisplayName}
+                      </p>
+                      <VerifiedBadge size={16} />
+                    </div>
+                    <p className="text-xs text-zinc-500 truncate">
+                      @{creator?.username} · View profile
+                    </p>
+                  </div>
+
+                  <ChevronRight
+                    size={18}
+                    className="text-zinc-500 group-hover:text-white group-hover:translate-x-0.5 transition-all shrink-0"
+                  />
+                </button>
+              )}
 
               <div className="my-3.5 border-t border-zinc-800/60" />
 
@@ -739,4 +834,3 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
     </div>
   );
 }
-
