@@ -139,7 +139,7 @@ export function isAdminEmailCheck(email: string | null | undefined): boolean {
 const StoreContext = createContext<StoreContextValue | null>(null);
 
 async function loadCreators(ids: Array<string | null | undefined>): Promise> {
-  const unique = Array.from(new Set(ids.filter((id): id is string => !!id)));
+  const unique = Array.from(new Set(ids.filter((id): id is string => Boolean(id))));
   const map = new Map<string, Profile>();
   if (unique.length === 0) return map;
   const { data, error } = await supabase.from('public_profiles').select('*').in('id', unique);
@@ -824,3 +824,243 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       updates: {
         title?: string;
         description?: string | null;
+        price?: number;
+        blur_level?: 'low' | 'medium' | 'hard';
+        blur_percent?: number;
+      }
+    ) => {
+      const bad = findRestrictedKeyword(updates.title, updates.description);
+      if (bad) return { error: restrictedKeywordMessage(bad) };
+      const { error } = await supabase.from('content').update(updates).eq('id', contentId);
+      if (error) return { error: error.message };
+      await refreshMyContent();
+      await refreshFeed();
+      return { error: null };
+    },
+    [refreshMyContent, refreshFeed]
+  );
+
+  const addMediaToContent = useCallback(
+    async (contentId: string, files: File[]) => {
+      if (!user) return { error: 'Not signed in.' };
+      if (files.length === 0) return { error: null };
+
+      const { data: post, error: postError } = await supabase
+        .from('content')
+        .select('creator_id, price, title, description, media_url, media_type, thumbnail_url, media_count')
+        .eq('id', contentId)
+        .maybeSingle();
+      if (postError) return { error: postError.message };
+      if (!post) return { error: 'Post not found.' };
+
+      const bad = findRestrictedKeyword(post.title, post.description, ...files.map((f) => f.name));
+      if (bad) return { error: restrictedKeywordMessage(bad) };
+
+      const isPaid = Number(post.price) > 0;
+      const bucket = isPaid ? 'paid-media' : 'creator-media';
+      const folder = post.creator_id;
+
+      const uploaded: string[] = [];
+      const insertedIds: string[] = [];
+      const cleanup = async () => {
+        if (insertedIds.length > 0) await supabase.from('content_media').delete().in('id', insertedIds);
+        if (uploaded.length > 0) await supabase.storage.from(bucket).remove(uploaded);
+      };
+
+      try {
+        const { count: existingCount, error: countError } = await supabase
+          .from('content_media')
+          .select('id', { count: 'exact', head: true })
+          .eq('content_id', contentId);
+        if (countError) return { error: countError.message };
+
+        const { data: last } = await supabase
+          .from('content_media')
+          .select('display_order')
+          .eq('content_id', contentId)
+          .order('display_order', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        let nextOrder = (last?.display_order ?? -1) + 1;
+
+        if ((existingCount ?? 0) === 0) {
+          const { data: firstRow, error: firstError } = await supabase
+            .from('content_media')
+            .insert({
+              content_id: contentId,
+              media_url: post.media_url,
+              media_type: post.media_type,
+              display_order: 0,
+              preview_url: isPaid ? post.thumbnail_url : null,
+            })
+            .select('id')
+            .single();
+          if (firstError) return { error: firstError.message };
+          insertedIds.push(firstRow.id);
+          nextOrder = 1;
+        }
+
+        const rows: {
+          content_id: string;
+          media_url: string;
+          media_type: 'image' | 'video';
+          display_order: number;
+        }[] = [];
+        for (let index = 0; index < files.length; index++) {
+          const file = files[index];
+          const isImage = file.type.startsWith('image/');
+          const ext = (file.name.split('.').pop() || (isImage ? 'jpg' : 'mp4')).toLowerCase();
+          const path = `${folder}/${Date.now()}-${index}-${Math.random().toString(36).slice(2)}.${ext}`;
+          const { error: uploadError } = await supabase.storage.from(bucket).upload(path, file, {
+            contentType: file.type || (isImage ? 'image/jpeg' : 'video/mp4'),
+            cacheControl: '3600',
+            upsert: false,
+          });
+          if (uploadError) {
+            await cleanup();
+            return { error: `Failed to upload ${file.name}: ${uploadError.message}` };
+          }
+          uploaded.push(path);
+          const url = isPaid ? path : supabase.storage.from(bucket).getPublicUrl(path).data.publicUrl;
+          rows.push({
+            content_id: contentId,
+            media_url: url,
+            media_type: isImage ? 'image' : 'video',
+            display_order: nextOrder++,
+          });
+        }
+
+        const { data: inserted, error: mediaError } = await supabase
+          .from('content_media')
+          .insert(rows)
+          .select('id');
+        if (mediaError) {
+          await cleanup();
+          return { error: `Could not save the new media: ${mediaError.message}` };
+        }
+        (inserted ?? []).forEach((r) => insertedIds.push(r.id));
+
+        const { count: total } = await supabase
+          .from('content_media')
+          .select('id', { count: 'exact', head: true })
+          .eq('content_id', contentId);
+        const { error: countUpdateError } = await supabase
+          .from('content')
+          .update({ media_count: Math.max(1, total ?? 1) })
+          .eq('id', contentId);
+        if (countUpdateError) {
+          await cleanup();
+          return { error: `Could not update the post: ${countUpdateError.message}` };
+        }
+      } catch (e) {
+        await cleanup();
+        return { error: e instanceof Error ? e.message : 'Could not add media.' };
+      }
+
+      await refreshMyContent();
+      await refreshFeed();
+      return { error: null };
+    },
+    [user, refreshMyContent, refreshFeed]
+  );
+
+  const removeMediaFromContent = useCallback(
+    async (contentId: string, mediaId: string) => {
+      const { error } = await supabase
+        .from('content_media')
+        .delete()
+        .eq('id', mediaId)
+        .eq('content_id', contentId);
+      if (error) return { error: error.message };
+      const { count: remaining } = await supabase
+        .from('content_media')
+        .select('id', { count: 'exact', head: true })
+        .eq('content_id', contentId);
+      await supabase
+        .from('content')
+        .update({ media_count: Math.max(1, remaining ?? 1) })
+        .eq('id', contentId);
+      await refreshMyContent();
+      await refreshFeed();
+      return { error: null };
+    },
+    [refreshMyContent, refreshFeed]
+  );
+
+  const value: StoreContextValue = {
+    loading,
+    user,
+    session,
+    profile,
+    profiles,
+    activeProfileId,
+    isAgeVerified,
+    isAdminEmail,
+    isAuthModalOpen,
+    authMode,
+    isProfileEditOpen,
+    isUploadOpen,
+    isPersonaSwitcherOpen,
+    isRedirecting,
+    toasts,
+    feed,
+    myContent,
+    myPurchases,
+    earnings,
+    balances,
+    bankDetails,
+    payouts,
+    platformSettings,
+    salesVisibilityPercent,
+    refreshSalesVisibility,
+    setAgeVerified: setIsAgeVerified,
+    openAuth,
+    closeAuth,
+    setAuthMode,
+    signIn,
+    signUp,
+    signOut,
+    refreshProfile,
+    refreshProfiles,
+    refreshMyContent,
+    refreshFeed,
+    refreshPurchases,
+    refreshEarnings,
+    refreshBalances,
+    refreshBankDetails,
+    refreshPayouts,
+    refreshPlatformSettings,
+    saveBankDetails,
+    requestPayout,
+    updatePlatformFee,
+    addToast,
+    removeToast,
+    handlePayment,
+    isUnlocked,
+    handleTipPayment,
+    getProfileLink,
+    deleteContent,
+    togglePrivate,
+    togglePublished,
+    duplicateContent,
+    updateContent,
+    addMediaToContent,
+    removeMediaFromContent,
+    editPostId,
+    openEditPost,
+    closeEditPost,
+    updateProfile,
+    uploadAvatar,
+    setActiveProfile,
+    createSubProfile,
+    deleteSubProfile,
+    openProfileEdit,
+    closeProfileEdit,
+    openUpload,
+    closeUpload,
+    openPersonaSwitcher,
+    closePersonaSwitcher,
+  };
+
+  return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
+}
