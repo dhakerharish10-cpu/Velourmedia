@@ -30,8 +30,6 @@ interface SaleRow {
   gross_amount: number;
   creator_earnings: number;
   is_cleared: boolean;
-  days_left: number;
-  hours_left: number;
 }
 
 interface ChargebackRow {
@@ -50,16 +48,10 @@ function maskAccountNumber(num: string): string {
   return `••••${num.slice(-4)}`;
 }
 
-function getHoldStatus(isoDate: string): { is_cleared: boolean; days_left: number; hours_left: number } {
+function isSaleCleared(isoDate: string): boolean {
   const saleTime = new Date(isoDate).getTime();
   const clearTime = saleTime + HOLD_DAYS * 24 * 60 * 60 * 1000;
-  const remainingMs = clearTime - Date.now();
-  if (remainingMs <= 0) {
-    return { is_cleared: true, days_left: 0, hours_left: 0 };
-  }
-  const hours_left = Math.max(1, Math.ceil(remainingMs / (60 * 60 * 1000)));
-  const days_left = Math.ceil(remainingMs / (24 * 60 * 60 * 1000));
-  return { is_cleared: false, days_left, hours_left };
+  return Date.now() >= clearTime;
 }
 
 export function WalletPage() {
@@ -104,12 +96,43 @@ export function WalletPage() {
   const kycSkipped = Boolean(balances?.kyc_skipped || profile?.kyc_skipped);
   const isKycCleared = kycStatus === 'approved' || kycSkipped;
 
-  const available = Number(balances?.available_balance ?? 0);
-  const pending = Number(balances?.pending_balance ?? 0);
-  const processing = Number(balances?.total_pending_payouts ?? 0);
-  const totalPaidOut = Number(balances?.total_paid_out ?? 0);
-  const lifetime = Number(balances?.lifetime_balance ?? 0);
-  const totalChargebacks = Number(balances?.total_chargebacks ?? 0);
+  // Fallback calculation from loaded sales if RPC returns 0 while sales exist
+  const computed = useMemo(() => {
+    let pendingSales = 0;
+    let clearedSales = 0;
+    for (const s of sales) {
+      if (s.is_cleared) clearedSales += s.creator_earnings;
+      else pendingSales += s.creator_earnings;
+    }
+    const cbTotal = chargebacks.reduce((sum, cb) => sum + cb.deducted, 0);
+    const paidOut = payouts
+      .filter((p) => p.status === 'paid')
+      .reduce((sum, p) => sum + Number(p.amount_usd || 0), 0);
+    const processingTotal = payouts
+      .filter((p) => p.status === 'pending' || p.status === 'processing')
+      .reduce((sum, p) => sum + Number(p.amount_usd || 0), 0);
+
+    const availableTotal = Math.max(0, clearedSales - cbTotal - paidOut - processingTotal);
+    const lifetimeTotal = pendingSales + clearedSales - cbTotal;
+
+    return {
+      pending: Math.round(pendingSales * 100) / 100,
+      available: Math.round(availableTotal * 100) / 100,
+      processing: Math.round(processingTotal * 100) / 100,
+      paidOut: Math.round(paidOut * 100) / 100,
+      lifetime: Math.round(lifetimeTotal * 100) / 100,
+      chargebacks: Math.round(cbTotal * 100) / 100,
+    };
+  }, [sales, payouts, chargebacks]);
+
+  const useFallback = sales.length > 0 && Number(balances?.lifetime_balance ?? 0) === 0;
+
+  const available = useFallback ? computed.available : Number(balances?.available_balance ?? 0);
+  const pending = useFallback ? computed.pending : Number(balances?.pending_balance ?? 0);
+  const processing = useFallback ? computed.processing : Number(balances?.total_pending_payouts ?? 0);
+  const totalPaidOut = useFallback ? computed.paidOut : Number(balances?.total_paid_out ?? 0);
+  const lifetime = useFallback ? computed.lifetime : Number(balances?.lifetime_balance ?? 0);
+  const totalChargebacks = useFallback ? computed.chargebacks : Number(balances?.total_chargebacks ?? 0);
 
   const canWithdrawNow = isKycCleared && hasAnyMethod && available >= MIN_PAYOUT_USD;
 
@@ -155,7 +178,6 @@ export function WalletPage() {
           : Math.round(gross * 0.7 * 100) / 100;
 
       const dateStr = String(p.created_at);
-      const hold = getHoldStatus(dateStr);
 
       saleRows.push({
         id: String(p.id),
@@ -163,9 +185,7 @@ export function WalletPage() {
         title: (content?.title as string) || 'Content Unlock',
         gross_amount: gross,
         creator_earnings: creatorEarnings,
-        is_cleared: hold.is_cleared,
-        days_left: hold.days_left,
-        hours_left: hold.hours_left,
+        is_cleared: isSaleCleared(dateStr),
       });
     }
 
@@ -294,11 +314,6 @@ export function WalletPage() {
         date: s.date,
         title: s.title,
         status: s.is_cleared ? 'available' : 'hold',
-        holdLabel: s.is_cleared
-          ? 'Available'
-          : s.hours_left < 24
-          ? `Clears in ${s.hours_left}h`
-          : `Clears in ${s.days_left}d`,
         payout: null as Payout | null,
       })),
       ...payouts.map((p) => ({
@@ -314,7 +329,6 @@ export function WalletPage() {
                 p.payout_details?.bank_account_number || ''
               )})`,
         status: p.status,
-        holdLabel: '',
         payout: p,
       })),
       ...chargebacks.map((cb) => ({
@@ -325,7 +339,6 @@ export function WalletPage() {
         date: cb.date,
         title: cb.title,
         status: cb.status,
-        holdLabel: '',
         payout: null as Payout | null,
       })),
     ];
@@ -577,18 +590,6 @@ export function WalletPage() {
                       </p>
                       <div className="flex flex-wrap items-center gap-2 mt-0.5 text-xs text-slate-400 dark:text-zinc-500">
                         <span>{new Date(t.date).toLocaleDateString()}</span>
-
-                        {t.type === 'Earning' && (
-                          <span
-                            className={`px-1.5 py-0.2 rounded-md text-[11px] font-medium ${
-                              t.status === 'available'
-                                ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400'
-                                : 'bg-amber-50 text-amber-600 dark:bg-amber-500/10 dark:text-amber-400'
-                            }`}
-                          >
-                            {t.holdLabel}
-                          </span>
-                        )}
 
                         {t.type === 'Withdrawal' && (
                           <PayoutStatusBadge status={t.status} />
