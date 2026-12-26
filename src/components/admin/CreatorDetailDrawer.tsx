@@ -28,6 +28,10 @@ import {
   Users,
   UserCheck,
   ShoppingBag,
+  Eye,
+  EyeOff,
+  Award,
+  TrendingUp,
 } from 'lucide-react';
 
 interface CreatorDetailDrawerProps {
@@ -45,12 +49,18 @@ interface CreatorDetailDrawerProps {
 }
 
 const HOLD_DAYS = 7;
+const MIN_PAYOUT_USD = 30;
 
-function isCleared(isoDate: string): { cleared: boolean; daysLeft: number } {
+function isCleared(isoDate: string): { cleared: boolean; daysLeft: number; clearAt: number } {
   const clearAt = new Date(isoDate).getTime() + HOLD_DAYS * 24 * 60 * 60 * 1000;
   const diff = clearAt - Date.now();
-  if (diff <= 0) return { cleared: true, daysLeft: 0 };
-  return { cleared: false, daysLeft: Math.ceil(diff / (24 * 60 * 60 * 1000)) };
+  if (diff <= 0) return { cleared: true, daysLeft: 0, clearAt };
+  return { cleared: false, daysLeft: Math.ceil(diff / (24 * 60 * 60 * 1000)), clearAt };
+}
+
+function isPurchaseVisible(p: Purchase): boolean {
+  const raw = p as unknown as Record<string, unknown>;
+  return raw.is_visible_to_creator !== false;
 }
 
 export function CreatorDetailDrawer({
@@ -120,7 +130,12 @@ export function CreatorDetailDrawer({
   const kycProfile = useMemo(() => {
     return (
       ownerProfiles.find((p) => p.kyc_front_url) ||
-      ownerProfiles.find((p) => p.kyc_status === 'approved' || p.kyc_status === 'pending') ||
+      ownerProfiles.find(
+        (p) =>
+          p.kyc_status === 'approved' ||
+          (p.kyc_status as string) === 'verified' ||
+          p.kyc_status === 'pending'
+      ) ||
       primaryProfile
     );
   }, [ownerProfiles, primaryProfile]);
@@ -151,6 +166,7 @@ export function CreatorDetailDrawer({
   const loadLiveBalances = useCallback(async () => {
     if (!ownerId) return;
     setLoadingBalances(true);
+    setBalances(null);
     const { data, error } = await supabase.rpc('get_creator_balances', {
       p_profile_id: ownerId,
     });
@@ -196,12 +212,135 @@ export function CreatorDetailDrawer({
     }
   }, [creator, loadLiveBalances, loadKycDocs]);
 
+  const summary = useMemo(() => {
+    const validPurchases = creatorPurchases.filter(
+      (p) =>
+        !p.status ||
+        p.status === 'active' ||
+        p.status === 'completed' ||
+        (p.status as string) === 'paid' ||
+        (p.status as string) === 'succeeded'
+    );
+
+    let realGross = 0;
+    let realPlatformFee = 0;
+    let realCreatorNet = 0;
+    let hiddenSalesCount = 0;
+
+    let visibleSalesCount = 0;
+    let visibleNet = 0;
+    let visiblePending = 0;
+    let visibleCleared = 0;
+
+    let nextRelease: { amount: number; daysLeft: number; clearAt: number } | null = null;
+    const buyers = new Set<string>();
+    const postStats = new Map<string, { title: string; count: number; gross: number }>();
+
+    for (const p of validPurchases) {
+      const gross = Number(p.amount_paid || 0);
+      const net =
+        Number(p.net_to_creator) > 0
+          ? Number(p.net_to_creator)
+          : Math.round(gross * 0.7 * 100) / 100;
+      const fee =
+        Number(p.platform_fee) > 0
+          ? Number(p.platform_fee)
+          : Math.round((gross - net) * 100) / 100;
+
+      realGross += gross;
+      realCreatorNet += net;
+      realPlatformFee += fee;
+
+      const buyerKey = (p.buyer_email || p.buyer_id || p.id).toLowerCase();
+      buyers.add(buyerKey);
+
+      const postKey = p.content_id || 'unknown';
+      const postTitle = p.content?.title || 'Content Unlock';
+      const prevPost = postStats.get(postKey) || { title: postTitle, count: 0, gross: 0 };
+      prevPost.count += 1;
+      prevPost.gross += gross;
+      postStats.set(postKey, prevPost);
+
+      if (isPurchaseVisible(p)) {
+        visibleSalesCount += 1;
+        visibleNet += net;
+        const hold = isCleared(p.created_at);
+        if (hold.cleared) {
+          visibleCleared += net;
+        } else {
+          visiblePending += net;
+          if (!nextRelease || hold.clearAt < nextRelease.clearAt) {
+            nextRelease = { amount: net, daysLeft: hold.daysLeft, clearAt: hold.clearAt };
+          }
+        }
+      } else {
+        hiddenSalesCount += 1;
+      }
+    }
+
+    let topPost: { title: string; count: number; gross: number } | null = null;
+    for (const stat of postStats.values()) {
+      if (!topPost || stat.count > topPost.count || (stat.count === topPost.count && stat.gross > topPost.gross)) {
+        topPost = stat;
+      }
+    }
+
+    const paidOut = creatorPayouts
+      .filter((pa) => pa.status === 'paid')
+      .reduce((s, pa) => s + Number(pa.amount_usd || 0), 0);
+
+    const processingPayouts = creatorPayouts
+      .filter((pa) => pa.status === 'pending' || pa.status === 'processing')
+      .reduce((s, pa) => s + Number(pa.amount_usd || 0), 0);
+
+    const chargebacks = Number(balances?.total_chargebacks ?? 0);
+    const localAvailable = Math.max(0, visibleCleared - chargebacks - paidOut - processingPayouts);
+
+    const rpcHasData =
+      balances !== null &&
+      (Number(balances.pending_balance || 0) > 0 ||
+        Number(balances.available_balance || 0) > 0 ||
+        Number(balances.lifetime_balance || 0) > 0 ||
+        Number(balances.total_paid_out || 0) > 0);
+
+    return {
+      // Creator live wallet view (what creator sees)
+      visibleAvailable: rpcHasData
+        ? Number(balances?.available_balance ?? localAvailable)
+        : localAvailable,
+      visiblePending: rpcHasData
+        ? Number(balances?.pending_balance ?? visiblePending)
+        : visiblePending,
+      visibleNet: rpcHasData ? Number(balances?.lifetime_balance ?? visibleNet) : visibleNet,
+      visibleSalesCount,
+      processingPayouts: rpcHasData
+        ? Number(balances?.total_pending_payouts ?? processingPayouts)
+        : processingPayouts,
+      totalPaidOut: rpcHasData ? Number(balances?.total_paid_out ?? paidOut) : paidOut,
+      chargebacks,
+      // Real admin accounting
+      realGross,
+      realPlatformFee,
+      realCreatorNet,
+      realSalesCount: validPurchases.length,
+      hiddenSalesCount,
+      uniqueBuyers: buyers.size,
+      topPost,
+      nextRelease,
+    };
+  }, [creatorPurchases, creatorPayouts, balances]);
+
   if (!creator || !primaryProfile || !ownerId) return null;
 
   const kycStatus = balances?.kyc_status || kycProfile?.kyc_status || 'not_submitted';
   const kycSkipped = Boolean(
     balances?.kyc_skipped ?? ownerProfiles.some((p) => Boolean(p.kyc_skipped))
   );
+
+  const kycReady =
+    kycStatus === 'approved' || (kycStatus as string) === 'verified' || kycSkipped;
+  const payoutMethodReady = Boolean(bankDetails || savedUpi);
+  const minBalanceReady = summary.visibleAvailable >= MIN_PAYOUT_USD;
 
   const handleCopy = (key: string, value: string) => {
     if (!value) return;
@@ -282,10 +421,6 @@ export function CreatorDetailDrawer({
     await onReload();
   };
 
-  const grossTotal = creatorPurchases
-    .filter((p) => !p.status || p.status === 'active' || p.status === 'completed')
-    .reduce((s, p) => s + Number(p.amount_paid || 0), 0);
-
   return (
     <div
       className="fixed inset-0 z-[150] flex justify-end bg-black/60 backdrop-blur-xs"
@@ -316,6 +451,14 @@ export function CreatorDetailDrawer({
                   KYC Waived (Team)
                 </span>
               )}
+              <a
+                href={`/@${primaryProfile.username}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-500/15 dark:hover:text-indigo-400 transition-colors"
+              >
+                Store <ExternalLink size={10} />
+              </a>
             </div>
             <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
               {primaryProfile.display_name || 'No display name'} • Joined{' '}
@@ -376,46 +519,145 @@ export function CreatorDetailDrawer({
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
           {sectionTab === 'overview' && (
             <>
-              {/* Live Balance Summary */}
+              {/* 1. Creator Live Wallet View (What Creator Sees) */}
               <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
                     <Wallet size={16} className="text-emerald-600 dark:text-emerald-400" />
-                    Creator Financial Summary
+                    Creator Live Wallet View
                   </h3>
-                  {loadingBalances && <Loader2 size={14} className="animate-spin text-slate-400" />}
+                  <div className="flex items-center gap-2">
+                    {loadingBalances && <Loader2 size={14} className="animate-spin text-slate-400" />}
+                    <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+                      Visible to Creator ({summary.visibleSalesCount} sales)
+                    </span>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                   <MiniStat
                     label="Available"
-                    value={`$${Number(balances?.available_balance ?? 0).toFixed(2)}`}
+                    value={`$${summary.visibleAvailable.toFixed(2)}`}
                     tone="emerald"
                   />
                   <MiniStat
                     label="Pending (7d Hold)"
-                    value={`$${Number(balances?.pending_balance ?? 0).toFixed(2)}`}
+                    value={`$${summary.visiblePending.toFixed(2)}`}
                     tone="amber"
                   />
                   <MiniStat
+                    label="Visible Net (70%)"
+                    value={`$${summary.visibleNet.toFixed(2)}`}
+                    tone="emerald"
+                  />
+                  <MiniStat
                     label="Processing"
-                    value={`$${Number(balances?.total_pending_payouts ?? 0).toFixed(2)}`}
+                    value={`$${summary.processingPayouts.toFixed(2)}`}
                     tone="indigo"
                   />
                   <MiniStat
                     label="Total Paid Out"
-                    value={`$${Number(balances?.total_paid_out ?? 0).toFixed(2)}`}
-                  />
-                  <MiniStat
-                    label="Gross Sales"
-                    value={`$${grossTotal.toFixed(2)}`}
+                    value={`$${summary.totalPaidOut.toFixed(2)}`}
                   />
                   <MiniStat
                     label="Chargebacks"
-                    value={`$${Number(balances?.total_chargebacks ?? 0).toFixed(2)}`}
-                    tone={Number(balances?.total_chargebacks ?? 0) > 0 ? 'rose' : 'default'}
+                    value={`$${summary.chargebacks.toFixed(2)}`}
+                    tone={summary.chargebacks > 0 ? 'rose' : 'default'}
                   />
                 </div>
+              </div>
+
+              {/* 2. Real Accounting (Admin Only) + Top Post */}
+              <div className="rounded-2xl border border-indigo-200/70 dark:border-indigo-500/25 bg-indigo-50/30 dark:bg-indigo-500/5 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                    <TrendingUp size={16} className="text-indigo-600 dark:text-indigo-400" />
+                    Real Accounting (Admin Only)
+                  </h3>
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                    {summary.realSalesCount} total • {summary.hiddenSalesCount} hidden
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <MiniStat label="Real Gross" value={`$${summary.realGross.toFixed(2)}`} />
+                  <MiniStat
+                    label="Platform (30%)"
+                    value={`$${summary.realPlatformFee.toFixed(2)}`}
+                    tone="indigo"
+                  />
+                  <MiniStat
+                    label="Real Creator (70%)"
+                    value={`$${summary.realCreatorNet.toFixed(2)}`}
+                    tone="emerald"
+                  />
+                  <MiniStat label="Unique Buyers" value={String(summary.uniqueBuyers)} />
+                </div>
+
+                {summary.topPost && (
+                  <div className="rounded-xl bg-white/80 dark:bg-zinc-900/80 border border-slate-200/70 dark:border-zinc-800 px-3 py-2 flex items-center justify-between gap-3 text-xs">
+                    <span className="flex items-center gap-1.5 text-slate-500 dark:text-zinc-400 min-w-0">
+                      <Award size={14} className="text-amber-500 shrink-0" />
+                      Top Post:{' '}
+                      <strong className="text-slate-800 dark:text-zinc-200 truncate">
+                        {summary.topPost.title}
+                      </strong>
+                    </span>
+                    <span className="font-semibold text-indigo-600 dark:text-indigo-400 shrink-0">
+                      {summary.topPost.count} sales (${summary.topPost.gross.toFixed(2)})
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* 3. Payout Eligibility Checklist */}
+              <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                    <ShieldCheck size={16} className="text-indigo-600 dark:text-indigo-400" />
+                    Payout Eligibility
+                  </h3>
+                  {minBalanceReady && kycReady && payoutMethodReady && !primaryProfile.is_suspended ? (
+                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400">
+                      Ready to Withdraw
+                    </span>
+                  ) : (
+                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-400">
+                      Not Eligible Yet
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <EligibilityPill
+                    ok={minBalanceReady}
+                    label={`Min $${MIN_PAYOUT_USD} Available`}
+                    sub={`$${summary.visibleAvailable.toFixed(2)} / $${MIN_PAYOUT_USD}`}
+                  />
+                  <EligibilityPill
+                    ok={kycReady}
+                    label="KYC Identity"
+                    sub={kycSkipped ? 'Waived (Team)' : kycStatus.replace('_', ' ')}
+                  />
+                  <EligibilityPill
+                    ok={payoutMethodReady}
+                    label="Bank / UPI Saved"
+                    sub={bankDetails ? 'Bank Ready' : savedUpi ? 'UPI Ready' : 'Missing'}
+                  />
+                </div>
+
+                {summary.nextRelease && (
+                  <div className="rounded-xl bg-amber-50/70 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-500/20 px-3 py-2 flex items-center justify-between text-xs">
+                    <span className="flex items-center gap-1.5 text-amber-800 dark:text-amber-300 font-medium">
+                      <Clock size={13} /> Next Hold Release
+                    </span>
+                    <span className="font-semibold text-amber-700 dark:text-amber-300">
+                      ${summary.nextRelease.amount.toFixed(2)} clears in{' '}
+                      {summary.nextRelease.daysLeft}d (
+                      {new Date(summary.nextRelease.clearAt).toLocaleDateString()})
+                    </span>
+                  </div>
+                )}
               </div>
 
               {/* Unmasked Payout Details (Bank & UPI) */}
@@ -516,7 +758,7 @@ export function CreatorDetailDrawer({
               <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-                    {kycStatus === 'approved' || kycSkipped ? (
+                    {kycReady ? (
                       <ShieldCheck size={16} className="text-emerald-500" />
                     ) : (
                       <ShieldAlert size={16} className="text-amber-500" />
@@ -525,7 +767,7 @@ export function CreatorDetailDrawer({
                   </h3>
                   <span
                     className={`px-2.5 py-0.5 rounded-full text-xs font-semibold capitalize ${
-                      kycStatus === 'approved'
+                      kycStatus === 'approved' || (kycStatus as string) === 'verified'
                         ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400'
                         : kycStatus === 'pending'
                         ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-400'
@@ -767,6 +1009,7 @@ export function CreatorDetailDrawer({
                       ? Number(pu.net_to_creator)
                       : Math.round(gross * 0.7 * 100) / 100;
                   const hold = isCleared(pu.created_at);
+                  const visible = isPurchaseVisible(pu);
 
                   return (
                     <div
@@ -774,9 +1017,20 @@ export function CreatorDetailDrawer({
                       className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3.5 flex items-center justify-between gap-3"
                     >
                       <div className="min-w-0">
-                        <p className="text-sm font-medium text-slate-900 dark:text-white truncate">
-                          {pu.content?.title || 'Content Unlock'}
-                        </p>
+                        <div className="flex items-center gap-2">
+                          <p className="text-sm font-medium text-slate-900 dark:text-white truncate">
+                            {pu.content?.title || 'Content Unlock'}
+                          </p>
+                          {visible ? (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400 shrink-0">
+                              <Eye size={10} /> Visible
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-600 dark:bg-rose-500/10 dark:text-rose-400 shrink-0">
+                              <EyeOff size={10} /> Hidden
+                            </span>
+                          )}
+                        </div>
                         <div className="flex flex-wrap items-center gap-2 mt-0.5 text-xs text-slate-400 dark:text-zinc-500">
                           <span>{new Date(pu.created_at).toLocaleDateString()}</span>
                           <span>• {pu.buyer_email || 'Guest'}</span>
@@ -831,6 +1085,36 @@ function MiniStat({
     <div className="rounded-xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-200/70 dark:border-zinc-700/60 p-3">
       <p className="text-[11px] text-slate-500 dark:text-zinc-400">{label}</p>
       <p className={`text-base font-bold mt-0.5 ${colorMap[tone]}`}>{value}</p>
+    </div>
+  );
+}
+
+function EligibilityPill({
+  ok,
+  label,
+  sub,
+}: {
+  ok: boolean;
+  label: string;
+  sub: string;
+}) {
+  return (
+    <div
+      className={`rounded-xl border px-3 py-2 flex items-start gap-2 ${
+        ok
+          ? 'bg-emerald-50/60 dark:bg-emerald-500/10 border-emerald-200/70 dark:border-emerald-500/20'
+          : 'bg-slate-50 dark:bg-zinc-800/50 border-slate-200/70 dark:border-zinc-700/60'
+      }`}
+    >
+      {ok ? (
+        <CheckCircle size={14} className="text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
+      ) : (
+        <XCircle size={14} className="text-slate-400 dark:text-zinc-500 mt-0.5 shrink-0" />
+      )}
+      <div className="min-w-0">
+        <p className="text-xs font-semibold text-slate-800 dark:text-zinc-200 truncate">{label}</p>
+        <p className="text-[11px] text-slate-500 dark:text-zinc-400 capitalize truncate">{sub}</p>
+      </div>
     </div>
   );
 }
