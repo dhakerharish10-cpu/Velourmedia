@@ -138,7 +138,7 @@ export function isAdminEmailCheck(email: string | null | undefined): boolean {
 
 const StoreContext = createContext<StoreContextValue | null>(null);
 
-async function loadCreators(ids: (string | null | undefined)[]) { 
+async function loadCreators(ids: (string | null | undefined)[]) {
   const unique = Array.from(new Set(ids.filter((id): id is string => Boolean(id))));
   const map = new Map<string, Profile>();
   if (unique.length === 0) return map;
