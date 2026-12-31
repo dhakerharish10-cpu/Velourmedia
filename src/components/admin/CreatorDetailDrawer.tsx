@@ -41,6 +41,7 @@ interface CreatorDetailDrawerProps {
   allPurchases: Purchase[];
   allPayouts: (Payout & { profile?: Profile })[];
   bankDetailsMap: Record<string, BankDetails>;
+  showVisibility?: boolean;
   onClose: () => void;
   onReload: () => Promise<void>;
   addToast: (message: string, type?: 'success' | 'error' | 'info') => void;
@@ -70,6 +71,7 @@ export function CreatorDetailDrawer({
   allPurchases,
   allPayouts,
   bankDetailsMap,
+  showVisibility = false,
   onClose,
   onReload,
   addToast,
@@ -149,12 +151,15 @@ export function CreatorDetailDrawer({
   }, [creatorContent]);
 
   const creatorPurchases = useMemo(() => {
-    return allPurchases.filter(
-      (pu) =>
+    return allPurchases.filter((pu) => {
+      const belongs =
         (pu.content?.creator_id && ownerProfileIds.has(pu.content.creator_id)) ||
-        creatorContentIds.has(pu.content_id)
-    );
-  }, [allPurchases, ownerProfileIds, creatorContentIds]);
+        creatorContentIds.has(pu.content_id);
+      if (!belongs) return false;
+      if (!showVisibility && !isPurchaseVisible(pu)) return false;
+      return true;
+    });
+  }, [allPurchases, ownerProfileIds, creatorContentIds, showVisibility]);
 
   const creatorPayouts = useMemo(() => {
     if (!ownerId) return [];
@@ -304,7 +309,7 @@ export function CreatorDetailDrawer({
         Number(balances.total_paid_out || 0) > 0);
 
     return {
-      // Creator live wallet view (what creator sees)
+      // Creator live wallet view
       visibleAvailable: rpcHasData
         ? Number(balances?.available_balance ?? localAvailable)
         : localAvailable,
@@ -318,7 +323,7 @@ export function CreatorDetailDrawer({
         : processingPayouts,
       totalPaidOut: rpcHasData ? Number(balances?.total_paid_out ?? paidOut) : paidOut,
       chargebacks,
-      // Real admin accounting
+      // Admin accounting (only includes hidden sales when showVisibility is true)
       realGross,
       realPlatformFee,
       realCreatorNet,
@@ -519,17 +524,19 @@ export function CreatorDetailDrawer({
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
           {sectionTab === 'overview' && (
             <>
-              {/* 1. Creator Live Wallet View (What Creator Sees) */}
+              {/* 1. Creator Wallet */}
               <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
                     <Wallet size={16} className="text-emerald-600 dark:text-emerald-400" />
-                    Creator Live Wallet View
+                    {showVisibility ? 'Creator Live Wallet View' : 'Creator Wallet'}
                   </h3>
                   <div className="flex items-center gap-2">
                     {loadingBalances && <Loader2 size={14} className="animate-spin text-slate-400" />}
                     <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-                      Visible to Creator ({summary.visibleSalesCount} sales)
+                      {showVisibility
+                        ? `Visible to Creator (${summary.visibleSalesCount} sales)`
+                        : `${summary.visibleSalesCount} sales`}
                     </span>
                   </div>
                 </div>
@@ -546,7 +553,7 @@ export function CreatorDetailDrawer({
                     tone="amber"
                   />
                   <MiniStat
-                    label="Visible Net (70%)"
+                    label={showVisibility ? 'Visible Net (70%)' : 'Lifetime Net (70%)'}
                     value={`$${summary.visibleNet.toFixed(2)}`}
                     tone="emerald"
                   />
@@ -567,27 +574,32 @@ export function CreatorDetailDrawer({
                 </div>
               </div>
 
-              {/* 2. Real Accounting (Admin Only) + Top Post */}
+              {/* 2. Sales Performance / Real Accounting */}
               <div className="rounded-2xl border border-indigo-200/70 dark:border-indigo-500/25 bg-indigo-50/30 dark:bg-indigo-500/5 p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
                     <TrendingUp size={16} className="text-indigo-600 dark:text-indigo-400" />
-                    Real Accounting (Admin Only)
+                    {showVisibility ? 'Real Accounting (Admin Only)' : 'Sales Performance'}
                   </h3>
                   <span className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">
-                    {summary.realSalesCount} total • {summary.hiddenSalesCount} hidden
+                    {showVisibility
+                      ? `${summary.realSalesCount} total • ${summary.hiddenSalesCount} hidden`
+                      : `${summary.visibleSalesCount} sales`}
                   </span>
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                  <MiniStat label="Real Gross" value={`$${summary.realGross.toFixed(2)}`} />
+                  <MiniStat
+                    label={showVisibility ? 'Real Gross' : 'Total Gross'}
+                    value={`$${summary.realGross.toFixed(2)}`}
+                  />
                   <MiniStat
                     label="Platform (30%)"
                     value={`$${summary.realPlatformFee.toFixed(2)}`}
                     tone="indigo"
                   />
                   <MiniStat
-                    label="Real Creator (70%)"
+                    label={showVisibility ? 'Real Creator (70%)' : 'Creator (70%)'}
                     value={`$${summary.realCreatorNet.toFixed(2)}`}
                     tone="emerald"
                   />
@@ -1021,14 +1033,16 @@ export function CreatorDetailDrawer({
                           <p className="text-sm font-medium text-slate-900 dark:text-white truncate">
                             {pu.content?.title || 'Content Unlock'}
                           </p>
-                          {visible ? (
-                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400 shrink-0">
-                              <Eye size={10} /> Visible
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-600 dark:bg-rose-500/10 dark:text-rose-400 shrink-0">
-                              <EyeOff size={10} /> Hidden
-                            </span>
+                          {showVisibility && (
+                            visible ? (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400 shrink-0">
+                                <Eye size={10} /> Visible
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-600 dark:bg-rose-500/10 dark:text-rose-400 shrink-0">
+                                <EyeOff size={10} /> Hidden
+                              </span>
+                            )
                           )}
                         </div>
                         <div className="flex flex-wrap items-center gap-2 mt-0.5 text-xs text-slate-400 dark:text-zinc-500">
