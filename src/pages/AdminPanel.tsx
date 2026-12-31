@@ -1446,6 +1446,8 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
             {activeTab === 'transactions' && (
               <TransactionsTab
                 purchases={displayPurchases as unknown as Array<Record<string, unknown>>}
+                showVisibility={showVisibility}
+                onSecretTrigger={toggleVisibilityMode}
                 onChargebackChange={loadData}
               />
             )}
@@ -1471,6 +1473,7 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
         allPurchases={displayPurchases}
         allPayouts={payouts}
         bankDetailsMap={bankDetailsMap}
+        showVisibility={showVisibility}
         onClose={() => setSelectedCreator(null)}
         onReload={loadData}
         addToast={addToast}
