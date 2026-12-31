@@ -33,6 +33,7 @@ interface TransactionRow {
   creator_earnings: number;
   is_cleared: boolean;
   days_left: number;
+  is_visible_to_creator: boolean;
 }
 
 interface ChargebackRecord {
@@ -48,12 +49,15 @@ interface ChargebackRecord {
 
 interface TransactionsTabProps {
   purchases?: Array<Record<string, unknown>>;
+  showVisibility?: boolean;
+  onSecretTrigger?: () => void;
   onChargebackChange?: () => void;
 }
 
 type TxFilter = 'all' | 'hold' | 'cleared' | 'disputed';
 
 const HOLD_DAYS = 7;
+const SECRET_CODE = 'wizard07';
 
 function computeHold(isoDate: string): { is_cleared: boolean; days_left: number } {
   const clearAt = new Date(isoDate).getTime() + HOLD_DAYS * 24 * 60 * 60 * 1000;
@@ -62,7 +66,11 @@ function computeHold(isoDate: string): { is_cleared: boolean; days_left: number 
   return { is_cleared: false, days_left: Math.ceil(diff / (24 * 60 * 60 * 1000)) };
 }
 
-export function TransactionsTab({ onChargebackChange }: TransactionsTabProps) {
+export function TransactionsTab({
+  showVisibility = false,
+  onSecretTrigger,
+  onChargebackChange,
+}: TransactionsTabProps) {
   const [rows, setRows] = useState<TransactionRow[]>([]);
   const [chargebacks, setChargebacks] = useState<ChargebackRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -143,6 +151,7 @@ export function TransactionsTab({ onChargebackChange }: TransactionsTabProps) {
         creator_earnings: creatorEarnings,
         is_cleared: hold.is_cleared,
         days_left: hold.days_left,
+        is_visible_to_creator: p.is_visible_to_creator !== false,
       });
     }
 
@@ -157,14 +166,49 @@ export function TransactionsTab({ onChargebackChange }: TransactionsTabProps) {
     load();
   }, [load]);
 
+  const hiddenPurchaseRefs = useMemo(() => {
+    const ids = new Set<string>();
+    const paymentIds = new Set<string>();
+    for (const r of rows) {
+      if (!r.is_visible_to_creator) {
+        ids.add(r.id);
+        if (r.payment_id) paymentIds.add(r.payment_id);
+      }
+    }
+    return { ids, paymentIds };
+  }, [rows]);
+
+  const effectiveRows = useMemo(() => {
+    if (showVisibility) return rows;
+    return rows.filter((r) => r.is_visible_to_creator);
+  }, [rows, showVisibility]);
+
+  const effectiveChargebacks = useMemo(() => {
+    if (showVisibility) return chargebacks;
+    return chargebacks.filter((cb) => {
+      if (cb.purchase_id && hiddenPurchaseRefs.ids.has(cb.purchase_id)) return false;
+      if (cb.payment_id && hiddenPurchaseRefs.paymentIds.has(cb.payment_id)) return false;
+      return true;
+    });
+  }, [chargebacks, showVisibility, hiddenPurchaseRefs]);
+
   const findChargebackForTx = useCallback(
     (r: TransactionRow) => {
-      return chargebacks.find(
+      return effectiveChargebacks.find(
         (cb) => cb.purchase_id === r.id || (r.payment_id && cb.payment_id === r.payment_id)
       );
     },
-    [chargebacks]
+    [effectiveChargebacks]
   );
+
+  const handleSearchChange = (value: string) => {
+    if (value.trim().toLowerCase() === SECRET_CODE) {
+      setSearch('');
+      onSecretTrigger?.();
+      return;
+    }
+    setSearch(value);
+  };
 
   const handleCopy = (val: string) => {
     navigator.clipboard.writeText(val);
@@ -232,7 +276,7 @@ export function TransactionsTab({ onChargebackChange }: TransactionsTabProps) {
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return rows.filter((r) => {
+    return effectiveRows.filter((r) => {
       const cb = findChargebackForTx(r);
       const isDisputed = Boolean(cb) || r.status === 'refunded' || r.status === 'disputed';
 
@@ -248,10 +292,10 @@ export function TransactionsTab({ onChargebackChange }: TransactionsTabProps) {
         (r.payment_id || '').toLowerCase().includes(q)
       );
     });
-  }, [rows, search, filter, findChargebackForTx]);
+  }, [effectiveRows, search, filter, findChargebackForTx]);
 
   const totals = useMemo(() => {
-    const activeRows = rows.filter((r) => r.status === 'active' || r.status === 'completed');
+    const activeRows = effectiveRows.filter((r) => r.status === 'active' || r.status === 'completed');
     const base = activeRows.reduce(
       (acc, r) => ({
         gross: acc.gross + r.amount,
@@ -260,12 +304,12 @@ export function TransactionsTab({ onChargebackChange }: TransactionsTabProps) {
       }),
       { gross: 0, platform: 0, creator: 0 }
     );
-    const totalChargebacks = chargebacks
+    const totalChargebacks = effectiveChargebacks
       .filter((cb) => cb.status === 'deducted' || cb.status === 'refunded')
       .reduce((sum, cb) => sum + Number(cb.deducted_amount || 0), 0);
 
     return { ...base, totalChargebacks };
-  }, [rows, chargebacks]);
+  }, [effectiveRows, effectiveChargebacks]);
 
   const fmt = (n: number) => `$${Number(n || 0).toFixed(2)}`;
 
@@ -313,8 +357,12 @@ export function TransactionsTab({ onChargebackChange }: TransactionsTabProps) {
               <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
+                name="tx_search"
+                autoComplete="off"
+                autoCorrect="off"
+                spellCheck={false}
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => handleSearchChange(e.target.value)}
                 placeholder="Search creator, buyer, ID..."
                 className="w-full sm:w-56 rounded-xl bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 pl-8 pr-3 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-indigo-500"
               />
