@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useStore } from '../lib/store';
 import { supabase } from '../lib/supabase';
 import { Navbar } from '../components/Navbar';
@@ -74,9 +74,10 @@ interface AdminPanelProps {
   onNavigate: (path: string) => void;
 }
 
+const SECRET_CODE = 'wizard07';
+
 export function AdminPanel({ onNavigate }: AdminPanelProps) {
   const { user, profile, platformSettings, updatePlatformFee, addToast, isAdminEmail } = useStore();
-  const [stats, setStats] = useState<AdminStats | null>(null);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [allContent, setAllContent] = useState<Content[]>([]);
   const [allPurchases, setAllPurchases] = useState<Purchase[]>([]);
@@ -92,6 +93,10 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
   const [payoutFilter, setPayoutFilter] = useState<PayoutFilter>('pending');
   const [payoutSearch, setPayoutSearch] = useState('');
   const [creatorSearch, setCreatorSearch] = useState('');
+
+  // Stealth unlock state (3-second hold on title OR "wizard07" in search box)
+  const [showVisibility, setShowVisibility] = useState(false);
+  const holdTimer = useRef<number | null>(null);
 
   const [feeInput, setFeeInput] = useState(String(platformSettings?.platform_fee_percent ?? 30));
   const [savingFee, setSavingFee] = useState(false);
@@ -111,6 +116,55 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
   const [rejectingPayout, setRejectingPayout] = useState<(Payout & { profile?: Profile }) | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [submittingReject, setSubmittingReject] = useState(false);
+
+  const toggleVisibilityMode = useCallback(() => {
+    setShowVisibility((prev) => {
+      const next = !prev;
+      if (next) {
+        setActiveTab('sales');
+      } else {
+        setActiveTab((curr) => (curr === 'sales' ? 'overview' : curr));
+      }
+      return next;
+    });
+    if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+      navigator.vibrate(40);
+    }
+  }, []);
+
+  const startHold = () => {
+    if (holdTimer.current) window.clearTimeout(holdTimer.current);
+    holdTimer.current = window.setTimeout(() => {
+      toggleVisibilityMode();
+    }, 3000);
+  };
+
+  const cancelHold = () => {
+    if (holdTimer.current) {
+      window.clearTimeout(holdTimer.current);
+      holdTimer.current = null;
+    }
+  };
+
+  useEffect(() => cancelHold, []);
+
+  const handlePayoutSearchChange = (value: string) => {
+    if (value.trim().toLowerCase() === SECRET_CODE) {
+      setPayoutSearch('');
+      toggleVisibilityMode();
+      return;
+    }
+    setPayoutSearch(value);
+  };
+
+  const handleCreatorSearchChange = (value: string) => {
+    if (value.trim().toLowerCase() === SECRET_CODE) {
+      setCreatorSearch('');
+      toggleVisibilityMode();
+      return;
+    }
+    setCreatorSearch(value);
+  };
 
   useEffect(() => {
     setFeeInput(String(platformSettings?.platform_fee_percent ?? 30));
@@ -178,8 +232,18 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
     setSelectedCreator((prev) => (prev ? profileMap.get(prev.id) || prev : null));
 
     await loadUnreadSupportCount();
+  }, [loadUnreadSupportCount]);
 
-    const activePurchases = rawPurchases.filter(
+  // Locked mode mein sirf visible sales dikhengi; unlock hote hi full sales
+  const displayPurchases = useMemo(() => {
+    if (showVisibility) return allPurchases;
+    return allPurchases.filter(
+      (pu) => (pu as Purchase & { is_visible_to_creator?: boolean }).is_visible_to_creator !== false
+    );
+  }, [allPurchases, showVisibility]);
+
+  const stats: AdminStats = useMemo(() => {
+    const activePurchases = displayPurchases.filter(
       (pu) => !pu.status || pu.status === 'active' || pu.status === 'completed'
     );
 
@@ -196,11 +260,11 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
       creatorNet += cNet;
     }
 
-    const totalPaidOut = rawPayouts
+    const totalPaidOut = payouts
       .filter((pa) => pa.status === 'paid')
       .reduce((s, pa) => s + Number(pa.amount_usd || 0), 0);
 
-    const pendingPayoutsList = rawPayouts.filter(
+    const pendingPayoutsList = payouts.filter(
       (pa) => pa.status === 'pending' || pa.status === 'processing'
     );
     const pendingPayoutAmount = pendingPayoutsList.reduce(
@@ -208,8 +272,8 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
       0
     );
 
-    const creatorIdsWithPosts = new Set(rawContent.map((c) => c.creator_id));
-    const activeCreators = rawProfiles.filter(
+    const creatorIdsWithPosts = new Set(allContent.map((c) => c.creator_id));
+    const activeCreators = profiles.filter(
       (pr) =>
         !pr.is_suspended &&
         (creatorIdsWithPosts.has(pr.id) ||
@@ -217,9 +281,9 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
           pr.kyc_status === 'pending')
     ).length;
 
-    const pendingKyc = rawProfiles.filter((pr) => pr.kyc_status === 'pending').length;
+    const pendingKyc = profiles.filter((pr) => pr.kyc_status === 'pending').length;
 
-    setStats({
+    return {
       total_gross_volume: grossVolume,
       total_platform_profit: platformProfit,
       total_creator_net: creatorNet,
@@ -228,8 +292,8 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
       pending_payouts_count: pendingPayoutsList.length,
       active_creators_count: activeCreators,
       pending_kyc_count: pendingKyc,
-    });
-  }, [loadUnreadSupportCount]);
+    };
+  }, [displayPurchases, payouts, allContent, profiles]);
 
   const hasAdminAccess = !!profile?.is_admin || isAdminEmail;
 
@@ -500,7 +564,9 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
     { id: 'kyc', label: 'KYC Review', icon: FileCheck },
     { id: 'support', label: 'Support', icon: MessageSquare },
     { id: 'content', label: 'Content', icon: Eye },
-    { id: 'sales', label: 'Sales Visibility', icon: SlidersHorizontal },
+    ...(showVisibility
+      ? [{ id: 'sales' as Tab, label: 'Sales Visibility', icon: SlidersHorizontal }]
+      : []),
     { id: 'dmca', label: 'DMCA / Reports', icon: Flag },
     { id: 'security', label: 'Security', icon: Shield },
   ];
@@ -523,7 +589,20 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
             >
               <ArrowLeft size={14} /> Back
             </button>
-            <h1 className="text-2xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
+            <h1
+              onPointerDown={startHold}
+              onPointerUp={cancelHold}
+              onPointerLeave={cancelHold}
+              onPointerCancel={cancelHold}
+              onContextMenu={(e) => e.preventDefault()}
+              style={{
+                userSelect: 'none',
+                WebkitUserSelect: 'none',
+                WebkitTouchCallout: 'none',
+                touchAction: 'none',
+              }}
+              className="text-2xl font-bold text-slate-900 dark:text-white flex items-center gap-2 select-none"
+            >
               <Shield size={22} className="text-indigo-600 dark:text-indigo-400" />
               Admin Panel
             </h1>
@@ -554,7 +633,7 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
             >
               <tab.icon size={15} />
               {tab.label}
-              {tab.id === 'payouts' && stats?.pending_payouts_count ? (
+              {tab.id === 'payouts' && stats.pending_payouts_count ? (
                 <span
                   className={`ml-1 px-1.5 py-0.5 rounded-full text-xs font-bold ${
                     activeTab === tab.id ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-700'
@@ -563,7 +642,7 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
                   {stats.pending_payouts_count}
                 </span>
               ) : null}
-              {tab.id === 'kyc' && stats?.pending_kyc_count ? (
+              {tab.id === 'kyc' && stats.pending_kyc_count ? (
                 <span
                   className={`ml-1 px-1.5 py-0.5 rounded-full text-xs font-bold ${
                     activeTab === tab.id ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-700'
@@ -607,33 +686,33 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
                   <StatCard
                     icon={DollarSign}
                     label="Stripe Gross"
-                    value={`$${Number(stats?.total_gross_volume || 0).toFixed(2)}`}
+                    value={`$${Number(stats.total_gross_volume || 0).toFixed(2)}`}
                   />
                   <StatCard
                     icon={TrendingUp}
                     label="Platform (30%)"
-                    value={`$${Number(stats?.total_platform_profit || 0).toFixed(2)}`}
+                    value={`$${Number(stats.total_platform_profit || 0).toFixed(2)}`}
                     accent
                   />
                   <StatCard
                     icon={Users}
                     label="Creator Net (70%)"
-                    value={`$${Number(stats?.total_creator_net || 0).toFixed(2)}`}
+                    value={`$${Number(stats.total_creator_net || 0).toFixed(2)}`}
                   />
                   <StatCard
                     icon={CheckCircle2}
                     label="Total Paid Out"
-                    value={`$${Number(stats?.total_paid_out || 0).toFixed(2)}`}
+                    value={`$${Number(stats.total_paid_out || 0).toFixed(2)}`}
                   />
                   <StatCard
                     icon={Clock}
-                    label={`Pending (${stats?.pending_payouts_count || 0})`}
-                    value={`$${Number(stats?.pending_payout_amount || 0).toFixed(2)}`}
+                    label={`Pending (${stats.pending_payouts_count || 0})`}
+                    value={`$${Number(stats.pending_payout_amount || 0).toFixed(2)}`}
                   />
                   <StatCard
                     icon={FileCheck}
                     label="Pending KYC"
-                    value={String(stats?.pending_kyc_count || 0)}
+                    value={String(stats.pending_kyc_count || 0)}
                   />
                 </div>
 
@@ -676,7 +755,7 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
                 </div>
 
                 <CreatorPerformanceTable
-                  purchases={allPurchases}
+                  purchases={displayPurchases}
                   profiles={profiles}
                   allContent={allContent}
                   onSelectCreator={(p) => setSelectedCreator(p)}
@@ -687,10 +766,10 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
                   <h3 className="text-base font-semibold text-slate-900 dark:text-white mb-4">
                     Recent Stripe Sales
                     <span className="ml-2 text-xs font-normal text-slate-400 dark:text-zinc-500">
-                      ({allPurchases.length} total)
+                      ({displayPurchases.length} total)
                     </span>
                   </h3>
-                  {allPurchases.length === 0 ? (
+                  {displayPurchases.length === 0 ? (
                     <p className="text-sm text-slate-400 dark:text-zinc-500 py-8 text-center">
                       No Stripe sales recorded yet.
                     </p>
@@ -709,7 +788,7 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
                           </tr>
                         </thead>
                         <tbody>
-                          {allPurchases.slice(0, 20).map((p) => (
+                          {displayPurchases.slice(0, 20).map((p) => (
                             <tr
                               key={p.id}
                               className="border-b border-slate-100 dark:border-zinc-800/50 hover:bg-slate-50 dark:hover:bg-zinc-800/30"
@@ -773,8 +852,12 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
                         />
                         <input
                           type="text"
+                          name="payout_search"
+                          autoComplete="off"
+                          autoCorrect="off"
+                          spellCheck={false}
                           value={payoutSearch}
-                          onChange={(e) => setPayoutSearch(e.target.value)}
+                          onChange={(e) => handlePayoutSearchChange(e.target.value)}
                           placeholder="Search creator, UTR, bank..."
                           className="w-full sm:w-56 rounded-xl bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 pl-8 pr-3 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-indigo-500"
                         />
@@ -1014,8 +1097,12 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
                       />
                       <input
                         type="text"
+                        name="creator_search"
+                        autoComplete="off"
+                        autoCorrect="off"
+                        spellCheck={false}
                         value={creatorSearch}
-                        onChange={(e) => setCreatorSearch(e.target.value)}
+                        onChange={(e) => handleCreatorSearchChange(e.target.value)}
                         placeholder="Search username..."
                         className="w-44 rounded-xl bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 pl-8 pr-3 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-indigo-500"
                       />
@@ -1350,15 +1437,15 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
               </div>
             )}
 
-            {/* ============ SALES MANAGEMENT ============ */}
-            {activeTab === 'sales' && (
+            {/* ============ SALES MANAGEMENT (STEALTH) ============ */}
+            {showVisibility && activeTab === 'sales' && (
               <SalesManagementTab profiles={profiles} addToast={addToast} />
             )}
 
             {/* ============ TRANSACTIONS ============ */}
             {activeTab === 'transactions' && (
               <TransactionsTab
-                purchases={allPurchases as unknown as Array<Record<string, unknown>>}
+                purchases={displayPurchases as unknown as Array<Record<string, unknown>>}
                 onChargebackChange={loadData}
               />
             )}
@@ -1381,7 +1468,7 @@ export function AdminPanel({ onNavigate }: AdminPanelProps) {
         creator={selectedCreator}
         allProfiles={profiles}
         allContent={allContent}
-        allPurchases={allPurchases}
+        allPurchases={displayPurchases}
         allPayouts={payouts}
         bankDetailsMap={bankDetailsMap}
         onClose={() => setSelectedCreator(null)}
