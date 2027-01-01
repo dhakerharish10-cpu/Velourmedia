@@ -1,7 +1,9 @@
+
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useStore } from '../lib/store';
 import { supabase } from '../lib/supabase';
 import { postShareLink } from '../lib/postLinks';
+import { BundleDiscountSettings } from '../components/BundleDiscountSettings';
 import {
   Package, Eye, DollarSign, Link2, Copy, Check, Crown, BarChart3,
   Lock, Unlock, Power, Plus, Search, ExternalLink, ShoppingBag,
@@ -339,6 +341,8 @@ export function CreatorProfileView({ onNavigate: _onNavigate }: { onNavigate: (p
           </div>
         </div>
       )}
+
+      {creatorId && <BundleDiscountSettings creatorId={creatorId} />}
 
       <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-sm">
         <div className="flex items-center justify-between mb-4">
