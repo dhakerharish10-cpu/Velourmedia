@@ -1,3 +1,4 @@
+
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useStore } from '../lib/store';
 import { supabase } from '../lib/supabase';
@@ -18,9 +19,16 @@ import {
   Shield,
   Zap,
   Info,
+  Sparkles,
 } from 'lucide-react';
 
 const SWIPE_THRESHOLD = 40;
+
+interface BundleSettings {
+  bundle_discount_enabled: boolean;
+  bundle_min_packs: number;
+  bundle_discount_percent: number;
+}
 
 function maskEmail(email: string): string {
   const [local, domain] = email.split('@');
@@ -39,6 +47,8 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
   const [creator, setCreator] = useState<Profile | null>(null);
   const [isTrendingCreator, setIsTrendingCreator] = useState(true);
   const [mediaItems, setMediaItems] = useState<ContentMedia[]>([]);
+  const [morePacks, setMorePacks] = useState<Content[]>([]);
+  const [bundleSettings, setBundleSettings] = useState<BundleSettings | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeIndex, setActiveIndex] = useState(0);
   const [justPurchased, setJustPurchased] = useState(false);
@@ -54,6 +64,8 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
     setCreator(null);
     setIsTrendingCreator(true);
     setMediaItems([]);
+    setMorePacks([]);
+    setBundleSettings(null);
     setActiveIndex(0);
     setJustPurchased(false);
     setCheckingAccess(false);
@@ -111,7 +123,7 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
 
       tasks.push(
         (async () => {
-          const [trendingListRes, trendingCreatorRes, profileRes] = await Promise.all([
+          const [trendingListRes, trendingCreatorRes, profileRes, bundleRes, moreRes] = await Promise.all([
             supabase.rpc('get_trending_public_content'),
             contentData.creator_id
               ? supabase.rpc('is_trending_creator', { p_creator_id: contentData.creator_id })
@@ -123,6 +135,20 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
                   .eq('id', contentData.creator_id)
                   .maybeSingle()
               : Promise.resolve({ data: null, error: null }),
+            contentData.creator_id
+              ? supabase.rpc('get_creator_bundle_settings', { p_creator_id: contentData.creator_id })
+              : Promise.resolve({ data: null, error: null }),
+            contentData.creator_id
+              ? supabase
+                  .from('content')
+                  .select('*')
+                  .eq('creator_id', contentData.creator_id)
+                  .eq('is_published', true)
+                  .neq('id', contentData.id)
+                  .gt('price', 0)
+                  .order('created_at', { ascending: false })
+                  .limit(4)
+              : Promise.resolve({ data: [], error: null }),
           ]);
 
           if (!active) return;
@@ -143,6 +169,18 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
           const isBrandPost = inTrendingList || isWhitelistedCreator;
           setIsTrendingCreator(isBrandPost);
           setCreator(isBrandPost ? null : ((profileRes.data as unknown as Profile) ?? null));
+
+          if (!isBrandPost) {
+            const bRow = Array.isArray(bundleRes.data) ? bundleRes.data[0] : bundleRes.data;
+            if (bRow && bRow.bundle_discount_enabled) {
+              setBundleSettings({
+                bundle_discount_enabled: true,
+                bundle_min_packs: Number(bRow.bundle_min_packs ?? 2),
+                bundle_discount_percent: Number(bRow.bundle_discount_percent ?? 20),
+              });
+            }
+            setMorePacks(((moreRes.data as unknown as Content[]) ?? []).filter((p) => p.id !== contentData.id));
+          }
         })()
       );
 
@@ -342,6 +380,8 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
     }
   };
 
+  const upsellPacks = morePacks.filter((p) => !isUnlocked(p.id));
+
   return (
     <div className="min-h-screen flex flex-col bg-[#0B0B0F]">
       <Navbar onNavigate={onNavigate} />
@@ -528,6 +568,62 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
                 </div>
               </div>
             </div>
+
+            {!showBrandAttribution && upsellPacks.length > 0 && (
+              <div className="rounded-2xl bg-[#131318] border border-zinc-800 p-5 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-bold text-white">More from {creatorDisplayName}</h2>
+                    {bundleSettings?.bundle_discount_enabled && (
+                      <p className="text-xs text-indigo-400 mt-0.5">
+                        Bundle {bundleSettings.bundle_min_packs}+ packs on their profile for {bundleSettings.bundle_discount_percent}% OFF
+                      </p>
+                    )}
+                  </div>
+                  {canOpenProfile && (
+                    <button
+                      type="button"
+                      onClick={openCreatorProfile}
+                      className="text-xs font-semibold text-indigo-400 hover:text-indigo-300 shrink-0"
+                    >
+                      View all
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  {upsellPacks.map((pack) => (
+                    <button
+                      key={pack.id}
+                      type="button"
+                      onClick={() => onNavigate(`u/${pack.id}`)}
+                      className="group text-left rounded-xl overflow-hidden bg-zinc-900 border border-zinc-800 hover:border-indigo-500/50 transition-all"
+                    >
+                      <div className="relative aspect-[4/3] bg-zinc-950 overflow-hidden">
+                        {pack.thumbnail_url || pack.media_url ? (
+                          <img
+                            src={pack.thumbnail_url || pack.media_url}
+                            alt={pack.title}
+                            className="w-full h-full object-cover blur-md scale-110 group-hover:scale-105 transition-transform duration-300"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center">
+                            <Lock size={20} className="text-zinc-600" />
+                          </div>
+                        )}
+                        <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/75 text-xs font-bold text-white">
+                          ${Number(pack.price).toFixed(2)}
+                        </div>
+                      </div>
+                      <div className="p-2.5">
+                        <p className="text-xs font-semibold text-white truncate">{pack.title}</p>
+                        <p className="text-[11px] text-zinc-400 mt-0.5">Tap to preview</p>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="rounded-xl bg-zinc-900/50 border border-zinc-800 px-4 py-3 flex items-center gap-2.5">
               <Lock size={14} className="text-zinc-500 shrink-0" />
@@ -765,6 +861,29 @@ export function ContentView({ contentId, onNavigate }: ContentViewProps) {
                 {isRedirecting ? <Loader2 size={18} className="animate-spin" /> : <Lock size={18} />}
                 {isRedirecting ? 'Preparing checkout...' : `Purchase Pack — $${priceDisplay} USD`}
               </button>
+
+              {canOpenProfile && bundleSettings?.bundle_discount_enabled && morePacks.length > 0 && (
+                <button
+                  type="button"
+                  onClick={openCreatorProfile}
+                  className="mt-3 w-full rounded-xl bg-indigo-500/10 border border-indigo-500/30 hover:bg-indigo-500/15 px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-8 h-8 rounded-lg bg-indigo-600 flex items-center justify-center text-white shrink-0">
+                      <Sparkles size={15} />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-indigo-300">
+                        Bundle &amp; Save {bundleSettings.bundle_discount_percent}% OFF
+                      </p>
+                      <p className="text-[11px] text-zinc-400 truncate">
+                        Select {bundleSettings.bundle_min_packs}+ packs on @{creator?.username}'s profile
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight size={16} className="text-indigo-400 shrink-0" />
+                </button>
+              )}
 
               <p className="text-center text-[11px] text-zinc-500 mt-2.5">
                 One-time USD purchase · Charges appear on your statement as{' '}
